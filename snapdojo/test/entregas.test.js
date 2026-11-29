@@ -205,6 +205,25 @@ test('outputs from an older draft do not score the current delivery', async () =
   assert.equal((await mine(nora)).versions[0].tests_passed, 2);
 });
 
+test('the type of a project only changes while it is empty', async () => {
+  const { teacher, nora, classId, aid, send } = await classroom(await startApp());
+  const put = (id, body, status) => teacher('PUT', `/api/assignments/${id}`, body, status);
+  const modeOf = async id => (await teacher('GET', `/api/assignments/${id}`)).assignment.mode;
+
+  await put(aid, { mode: 'python' });
+  await put(aid, { mode: 'terminal' });
+  await send(nora, A, false); // a draft is enough
+  const { error } = await put(aid, { mode: 'python', description: 'Not saved either' }, 409);
+  assert.match(error, /type cannot change/);
+  assert.equal(await modeOf(aid), 'terminal');
+  await put(aid, { mode: 'terminal', description: 'Read carefully', due_date: '2026-12-01' });
+
+  const { id } = await teacher('POST', `/api/classes/${classId}/assignments`, { title: 'With starter', mode: 'terminal', starter_xml: A });
+  await put(id, { mode: 'python' }, 409);
+  await put(id, { mode: 'python', starter_xml: '' }, 409);
+  assert.equal(await modeOf(id), 'terminal');
+});
+
 test('a version belongs to its own work, and drafts can still be commented', async () => {
   const app = await startApp();
   const { teacher, nora, pol, send, mine } = await classroom(app);
