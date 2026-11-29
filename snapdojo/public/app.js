@@ -1208,44 +1208,72 @@ async function viewWork(aid) {
 
   const [snap, project] = await Promise.all([startSnap(modeOf(a)), api('GET', `/api/assignments/${aid}/project`)]);
   snap.load(project.xml, a.title);
-  $('#save').disabled = $('#submit').disabled = false;
+  const saveButton = $('#save'), submitButton = $('#submit');
+  const statusPill = $('#status'), stateEl = $('#save-state');
+  saveButton.disabled = submitButton.disabled = false;
 
-  let saving = false;
+  let writeQueue = Promise.resolve();
+  let pendingWrites = 0;
   let pendingTurnIn;
-  const stateEl = $('#save-state');
+  let leaving = false;
   const content = xml => xml.replace(/<(thumbnail|pentrails)>[\s\S]*?<\/\1>/g, '');
-  async function save(submit = false, xml) {
-    if (saving) return; saving = true;
-    stateEl.textContent = 'Saving…';
+  function saveError(error, submit) {
+    stateEl.textContent = submit ? '⚠️ Turn-in failed' : '⚠️ Not saved';
+    toast(error.message);
+  }
+  function save(submit = false, xml) {
+    if (submit && submitButton.disabled) return;
+    let body;
     try {
-      const body = { xml: xml ?? snap.xml(), thumbnail: snap.thumbnail(), submit };
-      if (submit) {
-        if (pendingTurnIn && content(pendingTurnIn.xml) === content(body.xml)) {
-          Object.assign(body, pendingTurnIn);
-        } else {
-          // getRandomValues also works on the pilot's plain HTTP LAN address.
-          body.request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-          pendingTurnIn = body;
-        }
+      // Capture the click now, even when another save is still in flight.
+      body = submit && pendingTurnIn ? pendingTurnIn : { xml: xml ?? snap.xml(), thumbnail: snap.thumbnail(), submit };
+      if (submit && !pendingTurnIn) {
+        // getRandomValues also works on the pilot's plain HTTP LAN address.
+        body.request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
       }
+    } catch (error) {
+      saveError(error, submit);
+      return;
+    }
+    if (submit) {
+      pendingTurnIn = body;
+      submitButton.disabled = true;
+    }
+    pendingWrites++;
+    writeQueue = writeQueue.then(() => write(body));
+    return writeQueue;
+  }
+  async function write(body) {
+    const { submit } = body;
+    stateEl.textContent = submit ? 'Turning in…' : 'Saving…';
+    try {
       const r = await api('PUT', `/api/assignments/${aid}/submission`, body);
       if (submit) pendingTurnIn = undefined;
-      if (!r.repeated && content(snap.xml()) === content(body.xml)) snap.clean();
+      const sameProject = content(snap.xml()) === content(body.xml);
+      if (!r.repeated && sameProject) snap.clean();
       sub = { ...(sub || {}), status: r.status };
-      const st = $('#status'); if (st) { st.className = `pill ${r.status}`; st.textContent = STATUS[r.status]; }
+      statusPill.className = `pill ${r.status}`;
+      statusPill.textContent = STATUS[r.status];
       stateEl.textContent = `Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
       if (submit) {
-        $('#submit').textContent = '📬 Turn in again';
+        submitButton.textContent = '📬 Turn in again';
         stateEl.textContent = `Turned in as version ${r.version}`;
         if (r.repeated) toast(`Version ${r.version} is already turned in.`);
         else if (r.awarded) burst('📬', r.awarded, 'Project turned in!'); else { chime(true); toast('Turned in! Your teacher will take a look 👀'); }
+        // A newer edit belongs to the draft, even when the older delivery was retried.
+        if (!sameProject && !leaving) save(false);
       }
       return r;
-    } catch (e) { stateEl.textContent = '⚠️ Not saved'; toast(e.message); }
-    finally { saving = false; }
+    } catch (error) {
+      if (submit) submitButton.textContent = '↻ Retry turn-in';
+      saveError(error, submit);
+    } finally {
+      pendingWrites--;
+      if (submit && !leaving) submitButton.disabled = false;
+    }
   }
-  $('#save').onclick = () => save(false);
-  $('#submit').onclick = () => save(true);
+  saveButton.onclick = () => save(false);
+  submitButton.onclick = () => save(true);
   // the server judges the outputs, so hidden expected outputs never reach the browser
   snap.setTests(a.tests, async (results, run) => {
     if (content(snap.xml()) !== content(run.xml)) throw new Error('The project changed during the tests. Run them again.');
@@ -1270,17 +1298,29 @@ async function viewWork(aid) {
     };
   }
   const hintBox = a.test_count ? studentHints($('#hints'), aid) : null;
-  const autosave = setInterval(() => { if (snap.dirty()) save(false); }, 45000);
+  const autosave = setInterval(() => { if (!pendingWrites && snap.dirty()) save(false); }, 45000);
   // the teacher can ask for the latest version (🔄 Sync in their review screen): save now, even without changes
   let syncing = false;
   const syncPoll = setInterval(async () => {
     if (syncing) return;
     syncing = true;
-    try { const r = await api('GET', `/api/assignments/${aid}/sync`); if (r.save_request) { await save(false); toast('👀 Your teacher is looking at your project'); } }
+    try {
+      const r = await api('GET', `/api/assignments/${aid}/sync`);
+      if (!leaving && r.save_request && await save(false)) toast('👀 Your teacher is looking at your project');
+    }
     catch (_) {} finally { syncing = false; }
   }, 3000);
   const unguard = guardUnload(snap);
-  cleanup = async () => { clearInterval(autosave); clearInterval(syncPoll); unguard(); if (snap.dirty()) await save(false); snap.stop(); };
+  cleanup = async () => {
+    leaving = true;
+    saveButton.disabled = submitButton.disabled = true;
+    clearInterval(autosave);
+    clearInterval(syncPoll);
+    unguard();
+    await writeQueue;
+    if (snap.dirty()) await save(false);
+    snap.stop();
+  };
 }
 
 // teacher editing the starter project
