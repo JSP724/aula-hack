@@ -13,10 +13,12 @@ const test = require('node:test');
 test('classroom permissions isolate work, review and diagnosis', { timeout: 30000 }, async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'aula-hack-permissions-'));
   let app;
+  const modelRequests = [];
   const model = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const name = JSON.parse(body).response_format?.json_schema?.name;
+    modelRequests.push(name);
     const diagnosis = {
       misconception: 'One repetition too few', concept: 'loop bounds', explanation: 'One step is missing.',
       evidence: 'repeat input - 1', trajectory: '', confidence: 'high',
@@ -109,6 +111,7 @@ test('classroom permissions isolate work, review and diagnosis', { timeout: 3000
     for (const unauthorized of [nora, b.teacher, pol]) {
       await unauthorized('PUT', assignment, { title: 'Rejected change' }, 403);
     }
+    assert.equal((await a.teacher('GET', assignment)).assignment.title, title);
     await request('GET', assignment, undefined, undefined, 401);
     await a.teacher('PUT', assignment, { title: 'Loop boundaries' });
     assert.equal((await nora('GET', assignment)).assignment.title, 'Loop boundaries');
@@ -132,6 +135,7 @@ test('classroom permissions isolate work, review and diagnosis', { timeout: 3000
     for (const unauthorized of [nora, peer, b.teacher, pol]) {
       await unauthorized('POST', `${submission}/review`, { feedback: 'Rejected feedback' }, 403);
     }
+    assert.equal((await nora('GET', submission)).submission.status, 'submitted');
     await a.teacher('POST', `${submission}/review`, { feedback: 'Review from the class owner' });
     const reviewed = (await nora('GET', submission)).submission;
     assert.equal(reviewed.status, 'reviewed');
@@ -154,7 +158,9 @@ test('classroom permissions isolate work, review and diagnosis', { timeout: 3000
       await unauthorized('GET', `${assignment}/pulse`, undefined, 403);
       await unauthorized('POST', `${assignment}/pulse/analyze`, {}, 403);
     }
+    assert.deepEqual(modelRequests, []);
     const { insight } = await a.teacher('POST', `${assignment}/pulse/analyze`, {});
+    assert.deepEqual(modelRequests, ['diagnosis', 'class_pulse']);
     assert.deepEqual(insight.groups[0].students, [a.studentIds[0]]);
     const verdict = `/api/insights/${insight.id}/verdict`;
     for (const unauthorized of [nora, peer, b.teacher, pol]) {
