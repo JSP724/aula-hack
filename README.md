@@ -56,3 +56,7 @@ Para contribuir, crea un fork o una rama y abre una pull request contra `main`. 
 Snap! y jslogo se instalan desde sus fuentes originales con sus licencias [AGPL-3.0](https://github.com/jmoenig/Snap/blob/v12.4.0/LICENSE) y [Apache-2.0](https://github.com/inexorabletash/jslogo/blob/26dfcac41daa4477182ce7c1a00acbd913ab5fd5/LICENSE.md).
 
 El arranque documentado es local. Antes de alojar el servicio para usuarios externos hay que aislar la ejecución Python de **Bug Hunt** y controlar el alta de docentes.
+
+## Desarrollo en equipo
+
+Consulta el [tablero de trabajo](docs/trabajo/README.md) para elegir una tarea y [AGENTS.md](AGENTS.md) para coordinar ramas, PR y evidencias.
