@@ -226,6 +226,37 @@ test('an unreachable provider is a 502, not a server error', async () => {
   assert.equal((await teacher('POST', `/api/assignments/${aid}/pulse/analyze`)).status, 502);
 });
 
+test('invalid field types and nested values are rejected before they reach the classroom', async () => {
+  const { teacher, nora, pol, aid } = await classroom(await withProvider());
+  await run(nora, aid, OFF_BY_ONE);
+  await run(pol, aid, OFF_BY_ONE);
+  const pulse = `/api/assignments/${aid}/pulse`;
+
+  reply = (name, user) => name === 'hint' ? content({ ...HINT, hint: { text: HINT.hint } }) : wellBehaved(name, user);
+  assert.equal((await askHint(nora, aid)).status, 502);
+  assert.deepEqual((await nora('GET', `/api/assignments/${aid}/hints`)).body.hints, []);
+
+  reply = (name, user) => name === 'diagnosis' ? content({ ...DIAGNOSIS, confidence: 'certain' }) : wellBehaved(name, user);
+  assert.equal((await teacher('POST', `${pulse}/analyze`)).status, 502);
+
+  for (const groups of [{}, [null], [{ title: 'Missing required fields' }]]) {
+    reply = (name, user) => name === 'class_pulse' ? content({ observations: [], groups }) : wellBehaved(name, user);
+    assert.equal((await teacher('POST', `${pulse}/analyze`)).status, 502);
+    assert.equal((await teacher('GET', pulse)).body.insight, null);
+  }
+
+  assert.equal((await run(nora, aid, OFF_BY_ONE)).status, 200);
+  assert.equal((await nora('PUT', `/api/assignments/${aid}/submission`, { xml: '<p/>', submit: true })).body.status, 'submitted');
+  assert.equal((await teacher('GET', `/api/assignments/${aid}/attempts`)).status, 200);
+
+  reply = wellBehaved;
+  assert.equal((await askHint(nora, aid)).status, 200);
+  const recovered = await teacher('POST', `${pulse}/analyze`);
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body.insight.groups.length, 1);
+  assert.deepEqual(recovered.body.insight.groups[0].students.toSorted(), [nora.id, pol.id].toSorted());
+});
+
 test('the pulse groups the shared loop mistake and the teacher decides', async () => {
   const app = await withProvider();
   const { teacher, nora, pol, aid } = await classroom(app);

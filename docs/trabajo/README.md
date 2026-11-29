@@ -26,6 +26,7 @@ Las dependencias indican qué fichas deben estar marcadas como hechas en `main`.
 | [AH-11 · Chat docente y alumno](AH-11.md) | Cloud | AH-10 |
 | [AH-12 · Tutor contextual](AH-12.md) | Cloud | AH-10 y AH-11 |
 | [AH-13 · Validación del agente ACP](AH-13.md) | Codex local o colaborador | Herramientas de IDE disponibles. Independiente de la demo web. |
+| [AH-14 · Validar la estructura de respuestas de IA](AH-14.md) | Codex local | AH-02 |
 
 **Cierre de la demo.** AH-08 verifica juntas las tres primeras tareas. **Cierre del piloto.** AH-09 verifica acceso, entregas y recuperación de datos en el entorno acordado. AH-10 a AH-12 recuperan funciones del diseño original. AH-13 comprueba la integración opcional con el IDE.
 
