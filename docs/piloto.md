@@ -19,6 +19,8 @@ DATA_DIR=/var/lib/aula-hack          # ruta absoluta, fuera del clon
 SESSION_SECRET=pega-aqui-el-secreto  # node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))'
 PORT=3000
 SNAPDOJO_HOST=127.0.0.1              # no cambiar: el acceso externo pasa por Caddy
+AULA_PILOT=1                         # cierra el alta abierta y Bug Hunt; cookie Secure
+TEACHER_SIGNUP_CODE=                 # código para crear docentes; vacío: no se puede crear ninguno
 OPENAI_API_KEY=                      # vacío: sin pistas ni análisis, el resto funciona
 ```
 
@@ -29,9 +31,9 @@ set -a; . ~/aula-hack.env; set +a
 ./init.sh
 ```
 
-## Crear las cuentas docentes antes de abrir el acceso
+## Crear las cuentas docentes
 
-El alta docente de la aplicación es pública. Con el proxy de abajo queda cerrada desde fuera, así que las cuentas se crean en el propio servidor, en `http://127.0.0.1:3000`. Para una clase ficticia completa, `npm --prefix snapdojo run demo` (usa el mismo `PORT`). Abre después el ejercicio con la dirección HTTPS: los enlaces que imprime el comando apuntan a `127.0.0.1`.
+Con `AULA_PILOT=1`, crear un docente pide el código de `TEACHER_SIGNUP_CODE`. Elige uno largo, crea las cuentas en el propio servidor (`http://127.0.0.1:3000`, pestaña **New teacher**) y después vacía la variable y reinicia. Para una clase ficticia completa, `npm --prefix snapdojo run demo` con el mismo `PORT` y `TEACHER_SIGNUP_CODE` en el entorno. Abre después el ejercicio con la dirección HTTPS: los enlaces que imprime el comando apuntan a `127.0.0.1`.
 
 ## HTTPS y cierre de lo que no debe salir
 
@@ -66,12 +68,10 @@ curl -sk -o /dev/null -w '%{http_code}\n' https://aula.example.test/api/me
 
 ## Estado esperado de Bug Hunt y límites conocidos
 
-Hasta que AH-07 cambie la aplicación:
-
-- **Bug Hunt** queda deshabilitado en el piloto solo por la regla del proxy. Quien tenga acceso al propio servidor puede seguir usándolo.
-- La cookie de sesión no lleva `Secure`.
-- Borrar un alumno no cierra su sesión, y el siguiente alumno creado puede recibir el mismo identificador. Tras borrar alumnos, cambia `SESSION_SECRET` y reinicia: todos vuelven a entrar.
-- Restablecer un código tampoco cierra las sesiones abiertas. El mismo cambio de secreto las cierra.
+- **Bug Hunt** está apagado en la aplicación con `AULA_PILOT=1`, porque ejecuta Python sin aislamiento. La regla del proxy es una segunda barrera. Lo mismo ocurre si la aplicación escucha fuera de `127.0.0.1`.
+- Restablecer el código de un alumno o borrarlo cierra sus sesiones. Al actualizar desde una versión anterior, todos tienen que volver a entrar una vez.
+- **Log out** borra la cookie de ese navegador; un token copiado sigue sirviendo hasta que caduca (30 días) o se restablece el código.
+- Los códigos de alumno no tienen límite de intentos.
 
 ## Copias
 
