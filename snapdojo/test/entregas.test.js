@@ -297,3 +297,43 @@ test('a database from before versions keeps what had been turned in', async () =
     await app.stop();
   }
 });
+
+test('the reference stays with the teacher until published, then sits next to a delivery', async () => {
+  const app = await startApp();
+  const { teacher, nora, pol, classId, aid, send, mine } = await classroom(app);
+  const path = `/api/assignments/${aid}/reference`;
+  const REF = project('REFERENCE');
+  await send(nora, A, true);
+
+  await teacher('PUT', path, { published: true }, 400);
+  await teacher('PUT', path, { xml: REF });
+  assert.deepEqual(await teacher('GET', path), { xml: REF, published: false });
+  await nora('GET', path, undefined, 404);
+  await nora('PUT', path, { published: true }, 403);
+  const hidden = await nora('GET', `/api/assignments/${aid}`);
+  assert.ok(!JSON.stringify(hidden).includes('REFERENCE'));
+  assert.equal(hidden.assignment.reference_published, false);
+  const versionId = (await teacher('GET', `/api/submissions/${hidden.submission.id}`)).version.id;
+  await nora('PUT', `/api/assignments/${aid}/reflection`, { version_id: versionId, text: 'too soon' }, 404);
+
+  await teacher('PUT', path, { published: true });
+  assert.ok(!JSON.stringify(await nora('GET', `/api/assignments/${aid}`)).includes('REFERENCE'), 'only the reference route sends it');
+  await pol('GET', path, undefined, 409); // nothing turned in yet
+  await send(nora, B, true);
+  const seen = await nora('GET', path);
+  assert.deepEqual([seen.xml, seen.versions, seen.version.xml], [REF, [1, 2], B]);
+  assert.equal((await nora('GET', `${path}?version=1`)).version.xml, A);
+  await nora('PUT', `/api/assignments/${aid}/reflection`, { version_id: versionId, text: 'The loop ran one time less' });
+  assert.equal((await teacher('GET', `/api/submissions/${(await mine(nora)).id}?version=1`)).version.reflection, 'The loop ran one time less');
+  await send(pol, B, true);
+  await pol('PUT', `/api/assignments/${aid}/reflection`, { version_id: versionId, text: 'not mine' }, 404);
+
+  const outsider = app.client();
+  await outsider('POST', '/api/auth/register', { name: 'Other', email: 'other-ref@example.test', password: 'test-password' });
+  await outsider('GET', path, undefined, 403);
+  await outsider('PUT', path, { xml: B }, 403);
+  await teacher('PUT', `/api/assignments/${aid}`, { mode: 'python' }, 409);
+
+  await teacher('PUT', path, { published: false });
+  await nora('GET', path, undefined, 404);
+});
