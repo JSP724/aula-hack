@@ -348,3 +348,52 @@ test('editing the tests makes current progress wait for a new run', async () => 
   await run(pol, aid, OFF_BY_ONE + ' ');
   assert.equal((await pol('GET', `/api/assignments/${aid}/hints`)).body.status.level, 1);
 });
+
+test('the tutor answers about one run, within the teacher limit, and the reference only once published', async () => {
+  const app = await withProvider();
+  const { teacher, nora, pol, aid } = await classroom(app);
+  const path = `/api/assignments/${aid}/tutor`;
+  const ANSWER = { answer: 'What did it print when you entered 1?', experiment: 'Predict it, then run.' };
+  reply = (name, user) => name === 'tutor' ? content(ANSWER) : wellBehaved(name, user);
+  calls.length = 0;
+  const sent = () => calls.filter(c => c.name === 'tutor').at(-1);
+  const ask = (who, question) => who('POST', path, { question });
+
+  assert.equal((await ask(nora, 'Why?')).status, 409); // nothing run yet
+  await run(nora, aid, OFF_BY_ONE);
+  assert.equal((await ask(nora, '   ')).status, 400);
+  const first = await ask(nora, 'Why does test 1 print nothing?');
+  assert.equal(first.status, 200);
+  assert.deepEqual([first.body.turns[0].answer, first.body.turns[0].experiment, first.body.turns[0].level], [ANSWER.answer, '', 1]);
+  assert.ok(sent().user.includes(OFF_BY_ONE));
+  assert.ok(!sent().user.includes('HIDDEN-ANSWER-42'));
+
+  // the reference is not part of the context until published and the student has turned in
+  await teacher('PUT', `/api/assignments/${aid}/reference`, { xml: '<project/>', code: 'REFERENCE-CODE' });
+  await ask(nora, 'And now?');
+  assert.ok(sent().user.includes('Why does test 1 print nothing?'), 'it remembers the conversation');
+  await teacher('PUT', `/api/assignments/${aid}/reference`, { published: true });
+  await ask(nora, 'Still?');
+  assert.ok(!sent().user.includes('REFERENCE-CODE'), 'nothing turned in yet');
+  await nora('PUT', `/api/assignments/${aid}/submission`, { xml: '<project/>', submit: true });
+  await ask(nora, 'How does mine differ?');
+  assert.ok(sent().user.includes('REFERENCE-CODE'));
+  assert.ok(!JSON.stringify((await nora('GET', `/api/assignments/${aid}`)).body).includes('REFERENCE-CODE'));
+
+  // a provider failure or an answer that gives a hidden output away leaves no trace, and the activity keeps working
+  const count = async () => (await nora('GET', path)).body.turns.length;
+  const before = await count();
+  reply = () => ({ status: 500, body: { error: { message: 'down' } } });
+  assert.equal((await ask(nora, 'Hello?')).status, 502);
+  assert.equal((await run(nora, aid, OFF_BY_ONE)).status, 200);
+  reply = () => content({ answer: 'It should print HIDDEN-ANSWER-42.', experiment: '' });
+  assert.equal((await ask(nora, 'Tell me')).status, 502);
+  assert.equal(await count(), before);
+
+  assert.equal((await teacher('GET', path)).body.turns.length, before);
+  assert.equal((await ask(teacher, 'x')).status, 403);
+  assert.deepEqual((await pol('GET', path)).body.turns, []);
+  await teacher('PUT', `/api/assignments/${aid}`, { hint_level: 0 });
+  assert.equal((await ask(nora, 'Again')).status, 409);
+  reply = wellBehaved;
+});

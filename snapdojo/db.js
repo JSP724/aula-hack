@@ -169,6 +169,7 @@ try {
 if (!cols('assignments').includes('reference_xml')) db.exec('ALTER TABLE assignments ADD COLUMN reference_xml TEXT');
 if (!cols('assignments').includes('reference_published_at')) db.exec('ALTER TABLE assignments ADD COLUMN reference_published_at INTEGER');
 if (!cols('versions').includes('reflection')) db.exec('ALTER TABLE versions ADD COLUMN reflection TEXT');
+if (!cols('assignments').includes('reference_code')) db.exec('ALTER TABLE assignments ADD COLUMN reference_code TEXT'); // readable view, for the tutor
 
 // private teacher-student messages: one thread per student and class
 db.exec(`

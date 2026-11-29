@@ -471,7 +471,7 @@ app.get('/api/assignments/:aid', wrap((req, res) => {
   const tests = testsFor(req.user, a);
   const bugHunt = bugs.variantsOf(a).length > 0; // solution and planted bugs are teacher-only: never sent here
   const base = { assignment: { ...a, has_starter: !!a.starter_xml, starter_xml: undefined, solution: undefined, bug_variants: undefined, bug_hunt: bugHunt, tests,
-    reference_xml: undefined, reference_published_at: undefined, reference_published: !!a.reference_published_at,
+    reference_code: undefined, reference_xml: undefined, reference_published_at: undefined, reference_published: !!a.reference_published_at,
     has_reference: req.user.role === 'teacher' ? !!a.reference_xml : undefined,
     test_count: tests.length, public_test_count: tests.filter(t => t.public).length }, class: { id: cls.id, name: cls.name, color: cls.color } };
   if (req.user.role === 'teacher') {
@@ -517,8 +517,10 @@ app.put('/api/assignments/:aid/reference', wrap((req, res) => {
   const xml = req.body.xml === undefined ? a.reference_xml : (typeof req.body.xml === 'string' && req.body.xml) || null;
   const published = !!xml && (req.body.published === undefined ? !!a.reference_published_at : !!req.body.published);
   if (req.body.published && !xml) fail(400, 'Save a reference before publishing it');
-  db.prepare('UPDATE assignments SET reference_xml = ?, reference_published_at = ? WHERE id = ?')
-    .run(xml, published ? a.reference_published_at || Math.floor(Date.now() / 1000) : null, a.id);
+  // the readable view of a block program comes from the editor that saved it
+  const code = req.body.xml === undefined ? a.reference_code : (typeof req.body.code === 'string' && req.body.code.slice(0, MAX_CODE)) || null;
+  db.prepare('UPDATE assignments SET reference_xml = ?, reference_code = ?, reference_published_at = ? WHERE id = ?')
+    .run(xml, code, published ? a.reference_published_at || Math.floor(Date.now() / 1000) : null, a.id);
   res.json({ published });
 }));
 
@@ -751,6 +753,20 @@ app.post('/api/hints/:id/rate', wrap((req, res) => {
   if (needUser(req).role !== 'student') fail(403, 'Only students rate hints');
   hints.rate(Number(req.params.id), req.user.id, typeof req.body.helpful === 'boolean' ? req.body.helpful : null);
   res.json({ ok: true });
+}));
+
+// ---------- contextual tutor ----------
+// student: their conversation and whether they can ask; teacher: what the class has asked
+app.get('/api/assignments/:aid/tutor', wrap((req, res) => {
+  const { a } = assignmentFor(req, req.params.aid);
+  res.json(req.user.role === 'teacher' ? { turns: hints.tutorLog(a) } : hints.tutorFor(a, req.user.id));
+}));
+app.post('/api/assignments/:aid/tutor', wrap(async (req, res) => {
+  const { a } = assignmentFor(req, req.params.aid);
+  if (req.user.role !== 'student') fail(403, 'Only students ask the tutor');
+  const question = str(req.body.question, 600) || fail(400, 'Write your question first');
+  await hints.ask(a, req.user.id, question);
+  res.json(hints.tutorFor(a, req.user.id));
 }));
 
 // ---------- class pulse (teacher) ----------

@@ -1041,6 +1041,43 @@ function studentHints(root, aid) {
   return { reload };
 }
 
+// ---------------- contextual tutor (student) ----------------
+function studentTutor(root, aid) {
+  let data = null, asking = false, draft = '';
+  const render = () => {
+    if (!data || !data.status.max) { root.innerHTML = ''; return; }
+    const st = data.status;
+    root.innerHTML = `<div class="hint-card">
+      <h3>🧑‍🏫 Ask the tutor</h3>
+      ${data.turns.map(t => `<p class="chat-msg mine">${esc(t.question)}</p>
+        <div class="hint lvl${t.level}"><p>${esc(t.answer)}</p>${t.experiment ? `<p class="exp">🔬 <b>Try this:</b> ${esc(t.experiment)}</p>` : ''}</div>`).join('')}
+      ${st.available
+        ? `<form><textarea rows="2" maxlength="600" aria-label="Your question" placeholder="What do you want to understand?">${esc(draft)}</textarea>
+            <button class="sm" ${asking ? 'disabled' : ''}>${asking ? '⏳ Thinking…' : 'Ask'}</button></form>`
+        : `<p class="small muted">${esc(st.reason)}</p>`}
+      <p class="small muted">The tutor asks questions and suggests experiments; it does not give the answer. Your teacher can read this conversation.</p>
+    </div>`;
+    const form = $('form', root);
+    if (!form) return;
+    $('textarea', form).oninput = e => { draft = e.target.value; };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const question = draft.trim();
+      if (!question || asking) return;
+      asking = true; render();
+      try { data = await api('POST', `/api/assignments/${aid}/tutor`, { question }); draft = ''; }
+      catch (err) { toast(err.message, 4000); } // the question stays written, to try again
+      finally { asking = false; render(); }
+    };
+  };
+  const reload = async () => {
+    if (asking) return;
+    try { data = await api('GET', `/api/assignments/${aid}/tutor`); render(); } catch (_) {}
+  };
+  reload();
+  return { reload };
+}
+
 // ---------------- class pulse (teacher) ----------------
 const PULSE = {
   stuck: { icon: '🧱', label: 'Stuck', hint: 'Many runs, no better score' },
@@ -1179,6 +1216,12 @@ async function viewPulse(aid) {
       <div class="hint-log">${hs.slice(0, 30).map(h => `<details><summary>${avatar(h.avatar, 20)} <b>${esc(h.name)}</b>
           <span class="pill">${HINT_LEVELS[h.level][0]}</span> <span class="small muted">at ${h.passed}/${h.total} · ${ago(h.created_at)}${h.helpful === true ? ' · 👍' : h.helpful === false ? ' · 👎' : ''}</span></summary>
         <p class="small">${esc(h.hint)}</p>${h.experiment ? `<p class="small">🔬 ${esc(h.experiment)}</p>` : ''}</details>`).join('')}</div>`;
+    api('GET', `/api/assignments/${aid}/tutor`).then(({ turns }) => {
+      if (!turns.length || !root.isConnected) return;
+      root.insertAdjacentHTML('beforeend', `<h3>🧑‍🏫 Questions to the tutor</h3><div class="hint-log">${turns.map(t => `<details><summary>${avatar(t.avatar, 20)} <b>${esc(t.name)}</b>
+        <span class="pill">${HINT_LEVELS[t.level][0]}</span> <span class="small muted">${ago(t.created_at)}</span></summary>
+        <p class="small"><b>${esc(t.question)}</b></p><p class="small">${esc(t.answer)}</p>${t.experiment ? `<p class="small">🔬 ${esc(t.experiment)}</p>` : ''}</details>`).join('')}</div>`);
+    }).catch(() => {});
     $('#hint-level', root).onchange = async e => {
       try { await api('PUT', `/api/assignments/${aid}`, { hint_level: e.target.value }); toast(`Hints: ${HINT_LEVELS[e.target.value][0]}`); }
       catch (err) { toast(err.message); }
@@ -1252,7 +1295,7 @@ async function viewWork(aid) {
        <p id="test-score" class="test-score" role="status">${sub?.tests_total ? `Last run · ${sub.tests_passed}/${sub.tests_total} passed` : 'Run all tests to see your score.'}</p>` : ''}
      ${a.reward ? `<p class="small muted">⭐ Turn it in to earn ${a.reward} points.</p>` : ''}${a.due_date ? `<p class="small muted">📅 Due ${esc(a.due_date)}</p>` : ''}
      <div id="reference-box"></div>
-     ${a.test_count ? '<div id="hints"></div>' : ''}`, editorName(a));
+     ${a.test_count ? '<div id="hints"></div><div id="tutor"></div>' : ''}`, editorName(a));
   const referenceBox = turnedIn => {
     $('#reference-box').innerHTML = !a.reference_published ? ''
       : turnedIn ? `<p><a class="btn" href="#/compare/${a.id}">📖 Compare with your teacher's reference</a></p>`
@@ -1344,6 +1387,7 @@ async function viewWork(aid) {
     const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: run.code, project_hash: run.hash, tests_rev: a.tests_rev })).results;
     if (testScore && r.length === a.test_count) testScore.textContent = `Last run · ${r.filter(test => test.pass).length}/${a.test_count} passed`;
     hintBox && hintBox.reload(); // a new run may unlock the next hint
+    tutorBox && tutorBox.reload();
     return r;
   }, false, async () => {
     const code = snap.code();
@@ -1361,6 +1405,7 @@ async function viewWork(aid) {
     };
   }
   const hintBox = a.test_count ? studentHints($('#hints'), aid) : null;
+  const tutorBox = a.test_count ? studentTutor($('#tutor'), aid) : null;
   const autosave = setInterval(() => { if (!pendingWrites && snap.dirty()) save(false); }, 45000);
   // the teacher can ask for the latest version (🔄 Sync in their review screen): save now, even without changes
   let syncing = false;
@@ -1436,7 +1481,7 @@ async function viewReference(aid) {
     catch (e) { toast(e.message); }
   };
   $('#save').disabled = false;
-  $('#save').onclick = () => put({ xml: snap.xml() }, () => { saved = true; snap.clean(); toast('Reference saved'); });
+  $('#save').onclick = () => put({ xml: snap.xml(), code: snap.code ? snap.code() : null }, () => { saved = true; snap.clean(); toast('Reference saved'); });
   $('#publish').onclick = () => put({ published: !published }, () => toast(published ? 'Students can now compare' : 'Hidden from students'));
   const unguard = guardUnload(snap);
   cleanup = () => { unguard(); snap.stop(); };
