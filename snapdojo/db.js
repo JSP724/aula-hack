@@ -165,4 +165,9 @@ try {
   db.exec('COMMIT');
 } catch (e) { db.exec('ROLLBACK'); throw e; }
 
+// the teacher's reference solution (hidden from students until published) and what each student says they fixed
+if (!cols('assignments').includes('reference_xml')) db.exec('ALTER TABLE assignments ADD COLUMN reference_xml TEXT');
+if (!cols('assignments').includes('reference_published_at')) db.exec('ALTER TABLE assignments ADD COLUMN reference_published_at INTEGER');
+if (!cols('versions').includes('reflection')) db.exec('ALTER TABLE versions ADD COLUMN reflection TEXT');
+
 module.exports = db;
