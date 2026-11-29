@@ -2,6 +2,9 @@ const express = require('express');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+// local settings such as OPENAI_API_KEY can live in .env at the repository root (ignored by Git); real env vars win
+const ENV_FILE = path.join(__dirname, '..', '.env');
+if (fs.existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE); // before the modules that read it
 const db = require('./db');
 const insights = require('./insights');
 const hints = require('./hints');
