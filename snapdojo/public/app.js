@@ -1291,7 +1291,7 @@ async function viewWork(aid) {
   snap.setTests(a.tests, async (results, run) => {
     // compare the code, not the XML: running a program changes the variable values saved in it
     if (snap.code() !== run.code) throw new Error('The project changed during the tests. Run them again.');
-    const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: run.code, project_hash: run.hash })).results;
+    const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: run.code, project_hash: run.hash, tests_rev: a.tests_rev })).results;
     if (testScore && r.length === a.test_count) testScore.textContent = `Last run · ${r.filter(test => test.pass).length}/${a.test_count} passed`;
     hintBox && hintBox.reload(); // a new run may unlock the next hint
     return r;

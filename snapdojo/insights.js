@@ -44,7 +44,7 @@ function studentTimelines(a, classId) {
   const students = db.prepare(`SELECT u.id, u.name, u.avatar FROM users u JOIN enrollments e ON e.student_id = u.id
     WHERE e.class_id = ? ORDER BY u.name COLLATE NOCASE`).all(classId);
   const rows = db.prepare(`SELECT id, student_id, code_hash, passed, total, full_run, results, created_at
-    FROM attempts WHERE assignment_id = ? ORDER BY id`).all(a.id);
+    FROM attempts WHERE assignment_id = ? AND tests_rev = ? ORDER BY id`).all(a.id, a.tests_rev);
   const by = new Map(students.map(s => [s.id, []]));
   for (const r of rows) if (by.has(r.student_id)) by.get(r.student_id).push({ ...r, results: JSON.parse(r.results) });
   return students.map(s => ({ ...s, runs: by.get(s.id) }));
@@ -294,6 +294,7 @@ ${lines.join('\n\n')}`;
       groups: (out.groups || []).map(g => ({ ...g, students: ids(g.students, false), helpers: ids(g.helpers, true), verdict: null }))
         .filter(g => g.students.length),
       diagnosed: lines.length,
+      tests_rev: a.tests_rev,
       labels: Object.fromEntries([...label].map(([id, l]) => [l, id])), // the model's texts mention S1, S2…
     };
     // a failed diagnosis or a forgetful grouping must not hide a struggling student from the teacher
@@ -308,7 +309,9 @@ ${lines.join('\n\n')}`;
 
 function latestInsight(aid, id) {
   const r = id ? db.prepare('SELECT * FROM insights WHERE id = ?').get(id)
-    : db.prepare('SELECT * FROM insights WHERE assignment_id = ? ORDER BY id DESC LIMIT 1').get(aid);
+    // an analysis of tests that have since changed is no longer shown
+    : db.prepare(`SELECT i.* FROM insights i JOIN assignments a ON a.id = i.assignment_id
+        WHERE i.assignment_id = ? AND COALESCE(json_extract(i.data, '$.tests_rev'), 0) = a.tests_rev ORDER BY i.id DESC LIMIT 1`).get(aid);
   return r ? { id: r.id, last_attempt_id: r.last_attempt_id, created_at: r.created_at, model: r.model, ...JSON.parse(r.data) } : null;
 }
 
