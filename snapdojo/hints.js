@@ -124,7 +124,10 @@ async function request(a, sid) {
     const code = insights.codeOf(run.code_hash);
     if (!code) fail(400, 'Save your project and run the tests again.');
     let diag = null;
-    try { diag = await insights.diagnose(a, tests, runs, run); } catch (e) { console.error('hint diagnose:', e.message); }
+    // The teacher's diagnosis can contain expected outputs from failed private tests.
+    if (run.results.every(r => r.pass || tests[r.id]?.public)) {
+      try { diag = await insights.diagnose(a, tests, runs, run); } catch (e) { console.error('hint diagnose:', e.message); }
+    }
     const earlier = hintsOf(a.id, sid).map(rowToHint);
     const out = await insights.chatJSON(SYSTEM, prompt(a, tests, run, code, diag, earlier, st.level, a.bug_variants ? require('./bugs').variantFor(a, sid) : null), 'hint', HINT_SCHEMA);
     const data = { hint: String(out.hint || '').slice(0, 1200), experiment: st.level >= 2 ? String(out.experiment || '').slice(0, 600) : '',

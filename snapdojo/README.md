@@ -104,8 +104,8 @@ The teacher sets the most help allowed per project (in the project form, or live
 No level gives the fix. Rules that keep it a learning loop:
 - the next hint unlocks only after the student **changes their code and runs the tests again**;
 - the level goes up while they aren't progressing (up to the teacher's limit) and back to *Nudge* when their score improves;
-- each hint builds on the cached diagnosis of the run (the same one the class pulse uses) and on the earlier hints, so it
-  takes a new angle;
+- each hint builds on earlier hints so it takes a new angle. It also uses the cached diagnosis when all failed tests
+  are public;
 - the model never sees the student's name or the expected output of hidden tests.
 
 Students rate hints 👍/👎. Teachers see every hint, its level, the score at the time and the rating in the class pulse,
