@@ -466,7 +466,17 @@ app.get('/api/assignments/:aid/project', wrap((req, res) => {
 // ---------- turned-in versions ----------
 // Snap! stores a picture of the stage inside the project, so two saves of the same blocks can differ there
 const fingerprint = xml => crypto.createHash('sha256').update(String(xml || '').replace(/<(thumbnail|pentrails)>[\s\S]*?<\/\1>/g, '')).digest('hex');
-const versionsOf = sid => db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt
+// Which program a test score belongs to. Running a program changes its variable values, which Snap! saves inside the
+// project, so they are left out. shortcut: data typed by hand into a variable is left out too.
+const programHash = xml => {
+  let depth = 0; // values can nest more variables (inside blocks kept in a variable)
+  return fingerprint(String(xml || '').split(/(<variable [^>]*>|<\/variable>)/).filter(part => {
+    if (part === '</variable>') return --depth === 0;
+    if (part.startsWith('<variable ')) return part.endsWith('/>') ? depth === 0 : depth++ === 0;
+    return depth === 0;
+  }).join(''));
+};
+const versionsOf = sid =>db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt
   FROM versions WHERE submission_id = ? ORDER BY number`).all(sid);
 const latestVersion = sid => db.prepare('SELECT * FROM versions WHERE submission_id = ? ORDER BY number DESC LIMIT 1').get(sid);
 
@@ -476,9 +486,18 @@ app.put('/api/assignments/:aid/submission', wrap((req, res) => {
   const xml = typeof req.body.xml === 'string' ? req.body.xml : fail(400, 'Missing project');
   const thumb = typeof req.body.thumbnail === 'string' && req.body.thumbnail.startsWith('data:image/') ? req.body.thumbnail : null;
   const submit = !!req.body.submit;
+  const requestId = submit ? req.body.request_id : undefined;
+  if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId))) fail(400, 'Invalid turn-in request ID');
+  const projectHash = fingerprint(xml);
   const existing = db.prepare('SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ?').get(a.id, req.user.id);
+  const previous = requestId && existing && db.prepare(`SELECT v.number, v.xml FROM turn_in_requests r
+    JOIN versions v ON v.id = r.version_id WHERE r.submission_id = ? AND r.request_id = ?`).get(existing.id, requestId);
+  if (previous) {
+    if (fingerprint(previous.xml) !== projectHash) fail(409, 'This turn-in request was already used for a different project');
+    return res.json({ ok: true, status: existing.status, awarded: 0, version: previous.number, repeated: true });
+  }
   const last = existing && latestVersion(existing.id);
-  const repeated = submit && !!last && fingerprint(last.xml) === fingerprint(xml); // a retry is not a second delivery
+  const repeated = submit && !!last && fingerprint(last.xml) === projectHash; // a retry is not a second delivery
   const deliver = submit && !repeated;
   const status = deliver ? 'submitted' : existing ? existing.status : 'draft'; // a draft save never changes the state
   const number = deliver ? (last ? last.number : 0) + 1 : last?.number;
@@ -486,26 +505,28 @@ app.put('/api/assignments/:aid/submission', wrap((req, res) => {
   db.exec('BEGIN');
   try {
     let sid = existing?.id;
-    if (existing) {
+    let versionId = last?.id;
+    if (existing && !repeated) {
       db.prepare(`UPDATE submissions SET xml = ?, thumbnail = COALESCE(?, thumbnail), status = ?, updated_at = unixepoch(),
         submitted_at = CASE WHEN ? THEN unixepoch() ELSE submitted_at END WHERE id = ?`).run(xml, thumb, status, deliver ? 1 : 0, sid);
-    } else {
+    } else if (!existing) {
       sid = db.prepare(`INSERT INTO submissions (assignment_id, student_id, xml, thumbnail, status, submitted_at) VALUES (?,?,?,?,?,?)`)
         .run(a.id, req.user.id, xml, thumb, status, deliver ? Math.floor(Date.now() / 1000) : null).lastInsertRowid;
     }
     if (deliver) {
-      const tested = existing && existing.tests_xml_hash === fingerprint(xml); // only a score of this very code travels with it
-      db.prepare('INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total) VALUES (?,?,?,?,?,?)')
-        .run(sid, number, xml, thumb, tested ? existing.tests_passed : null, tested ? existing.tests_total : null);
+      const tested = existing && existing.tests_xml_hash === programHash(xml); // only a score of this very program travels with it
+      versionId = db.prepare('INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total) VALUES (?,?,?,?,?,?)')
+        .run(sid, number, xml, thumb, tested ? existing.tests_passed : null, tested ? existing.tests_total : null).lastInsertRowid;
     }
-    if (submit && a.reward > 0 && !(existing && existing.submitted_at)) {
+    if (requestId) db.prepare('INSERT INTO turn_in_requests VALUES (?,?,?)').run(sid, requestId, versionId);
+    if (deliver && a.reward > 0 && !existing?.submitted_at) {
       awardPoints(cls.id, req.user.id, `Turned in “${a.title}”`, '📬', a.reward, 'submission');
       awarded = a.reward;
     }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
-  liveSync.saved(a.id, req.user.id);
-  res.json({ ok: true, status, awarded, ...(submit ? { version: number, repeated } : {}) });
+  if (!repeated) liveSync.saved(a.id, req.user.id);
+  res.json({ ok: true, status, awarded, ...(submit ? { version: number, repeated } : { project_hash: programHash(xml) }) });
 }));
 
 // check program outputs against the tests (expected outputs of private tests never leave the server)
@@ -513,6 +534,8 @@ app.post('/api/assignments/:aid/check', wrap((req, res) => {
   const { a } = assignmentFor(req, req.params.aid);
   const tests = parseTests(a);
   const outputs = Array.isArray(req.body.results) ? req.body.results : [];
+  const projectHash = req.body.project_hash;
+  if (projectHash !== undefined && (typeof projectHash !== 'string' || !/^[a-f0-9]{64}$/.test(projectHash))) fail(400, 'Invalid tested project');
   const seen = new Set();
   const judged = outputs
     .filter(r => r && Number.isInteger(r.id) && tests[r.id] && !seen.has(r.id) && seen.add(r.id))
@@ -524,12 +547,12 @@ app.post('/api/assignments/:aid/check', wrap((req, res) => {
     const full = judged.length === tests.length;
     // a full run is remembered on their submission (shown to the teacher)
     const work = full && db.prepare('SELECT id, xml FROM submissions WHERE assignment_id = ? AND student_id = ?').get(a.id, req.user.id);
-    if (work) {
-      const hash = fingerprint(work.xml);
+    const hash = work && programHash(work.xml);
+    if (work && (projectHash === undefined || projectHash === hash)) {
       db.prepare('UPDATE submissions SET tests_passed = ?, tests_total = ?, tests_xml_hash = ? WHERE id = ?').run(passed, tests.length, hash, work.id);
       // turned in first, tested afterwards: the score also belongs to that delivery
       const v = latestVersion(work.id);
-      if (v && v.tests_total === null && fingerprint(v.xml) === hash)
+      if (v && v.tests_total === null && programHash(v.xml) === hash)
         db.prepare('UPDATE versions SET tests_passed = ?, tests_total = ? WHERE id = ?').run(passed, tests.length, v.id);
     }
     recordAttempt(a, req.user.id, judged, passed, full, req.body.code);

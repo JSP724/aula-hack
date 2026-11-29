@@ -142,6 +142,12 @@ try {
       rebuilt        INTEGER NOT NULL DEFAULT 0,  -- migrated from work saved again after turn-in: may not be what was sent
       UNIQUE (submission_id, number)
     )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS turn_in_requests (
+    submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    version_id INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+    PRIMARY KEY (submission_id, request_id)
+  )`);
   if (!cols('posts').includes('version_id')) db.exec('ALTER TABLE posts ADD COLUMN version_id INTEGER REFERENCES versions(id) ON DELETE SET NULL');
   // databases from before versions kept no copy of what was turned in, so the work as it is now becomes version 1.
   // If it was saved again afterwards it is flagged, and its test score (which may be about other code) is left out.
