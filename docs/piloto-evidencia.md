@@ -30,6 +30,28 @@ git rev-parse 'HEAD^{tree}'
 3. Entregar A y abrir la revisión como docente. Enviar B como alumno. Volver a enviar la operación de A con su mismo `request_id` mediante `PUT /api/assignments/:aid/submission`. Confirmar que conserva A y B. Publicar una devolución para A desde la revisión abierta antes de B y comprobar a qué versión la vincula la página del alumno.
 4. Hacer una copia con `scripts/sqlite-backup.sh` y luego editar la devolución. Reiniciar y comprobar que la edición se conserva. Parar el servidor, ejecutar `scripts/sqlite-restore.sh` y volver a entrar. Comprobar que reaparece el comentario de la copia y que siguen disponibles las dos entregas.
 
+## Ensayo de integración de las ramas públicas
+
+Desde `main` (`1bf6e75`), la siguiente secuencia se combinó sin conflictos en un clon de ensayo. `ce33d44` incluye la implementación de la PR #7 y el ajuste de la PR #12.
+
+```bash
+git fetch origin
+git switch --detach 1bf6e75
+for revision in 7bbdd2d 4da9aa1 803f18f ce33d44 fd0c5ec eee87b2 2ca2387 58dbfe2 3884f73; do
+  git merge --no-ff --no-edit "$revision" || exit
+done
+git rev-parse 'HEAD^{tree}'
+```
+
+El árbol probado fue `4b71f7a7956b6c44f4d5a017fcb27a909f41e42f`. Siguiendo la preparación de Chrome y Playwright de [AH-15](https://github.com/JSP724/aula-hack/blob/eee87b2d951622707a1a2f67008f4c1e72e0b33e/docs/trabajo/AH-15.md), el siguiente comando pasó **34/34 pruebas**. Incluye permisos, entregas, IA simulada, tres regresiones en Chrome y la autorización ACP por stdio.
+
+```bash
+NODE_PATH="$browser_deps/node_modules" PLAYWRIGHT_CHROME="$(command -v google-chrome)" \
+  node --test snapdojo/test/*.test.js snapdojo/test/entrega-guardado.browser.cjs snapdojo/acp/permission.test.js
+```
+
+También pasó el recorrido HTTPS local descrito arriba, incluida la restauración. El ensayo no cambia el estado de las PR en GitHub. La validación en IntelliJ Air, con IA real y desde un segundo ordenador sigue pendiente.
+
 ## Pendiente para cerrar AH-09
 
 - Integrar AH-05, AH-06, AH-07 y AH-08 en `main` y registrar el commit que se vaya a probar.
