@@ -100,6 +100,24 @@ function pulse(a, classId) {
 }
 
 // ---------------------------------------------------------------- OpenAI
+// The response schemas below and in hints.js and bugs.js use these three JSON types.
+function matchesResponseSchema(value, schema) {
+  switch (schema.type) {
+    case 'string':
+      return typeof value === 'string' && (!schema.enum || schema.enum.includes(value));
+    case 'array':
+      return Array.isArray(value) && value.every(item => matchesResponseSchema(item, schema.items));
+    case 'object':
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+      return schema.required.every(key => Object.hasOwn(value, key)) && Object.entries(value).every(([key, item]) => {
+        if (!Object.hasOwn(schema.properties, key)) return schema.additionalProperties !== false;
+        return matchesResponseSchema(item, schema.properties[key]);
+      });
+    default:
+      return false;
+  }
+}
+
 async function chatJSON(system, user, name, schema) {
   const err = msg => Object.assign(new Error(msg), { status: 502 });
   const res = await fetch(`${OPENAI_URL}/chat/completions`, {
@@ -117,7 +135,7 @@ async function chatJSON(system, user, name, schema) {
   // a refusal has no content, and compatible providers may ignore the schema: nothing half-formed gets cached
   let out = null;
   try { out = JSON.parse(body.choices?.[0]?.message?.content); } catch (_) {}
-  if (!out || typeof out !== 'object' || !schema.required.every(k => k in out)) throw err('AI returned an unreadable answer');
+  if (!matchesResponseSchema(out, schema)) throw err('AI returned an unreadable answer');
   return out;
 }
 
