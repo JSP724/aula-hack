@@ -120,4 +120,36 @@ CREATE TABLE IF NOT EXISTS attempts (
 CREATE INDEX IF NOT EXISTS idx_attempts_assignment ON attempts(assignment_id, student_id, created_at);
 `);
 
+// submissions holds the student's editable draft. Every turn-in is copied to versions and never changes afterwards
+// (only the teacher's review of that copy is added).
+if (!cols('submissions').includes('tests_xml_hash')) db.exec('ALTER TABLE submissions ADD COLUMN tests_xml_hash TEXT'); // code the score belongs to
+const hadVersions = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'versions'").get();
+db.exec('BEGIN');
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS versions (
+      id             INTEGER PRIMARY KEY,
+      submission_id  INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+      number         INTEGER NOT NULL,
+      xml            TEXT NOT NULL,
+      thumbnail      TEXT,
+      tests_passed   INTEGER,
+      tests_total    INTEGER,
+      stars          INTEGER,
+      feedback       TEXT,
+      submitted_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+      reviewed_at    INTEGER,
+      UNIQUE (submission_id, number)
+    )`);
+  if (!cols('posts').includes('version_id')) db.exec('ALTER TABLE posts ADD COLUMN version_id INTEGER REFERENCES versions(id) ON DELETE SET NULL');
+  // databases from before versions: what was turned in is only known as it is now, so that becomes version 1
+  if (!hadVersions) db.exec(`
+    INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at)
+    SELECT id, 1, xml, thumbnail, tests_passed, tests_total, stars, feedback, COALESCE(submitted_at, updated_at),
+      CASE WHEN status = 'reviewed' THEN updated_at END
+    FROM submissions WHERE status != 'draft' AND submitted_at IS NOT NULL AND xml IS NOT NULL;
+    UPDATE posts SET version_id = (SELECT v.id FROM versions v WHERE v.submission_id = posts.submission_id)`);
+  db.exec('COMMIT');
+} catch (e) { db.exec('ROLLBACK'); throw e; }
+
 module.exports = db;

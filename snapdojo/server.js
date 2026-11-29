@@ -335,9 +335,10 @@ app.get('/api/classes/:id/posts', wrap((req, res) => {
   const cls = classFor(req, req.params.id);
   const posts = db.prepare(`
     SELECT p.id, p.text, p.created_at, p.submission_id, u.name AS author_name, u.avatar AS author_avatar, u.role AS author_role,
-      s.thumbnail, a.title AS assignment_title, su.name AS student_name
+      COALESCE(v.thumbnail, s.thumbnail) AS thumbnail, a.title AS assignment_title, su.name AS student_name
     FROM posts p JOIN users u ON u.id = p.author_id
     LEFT JOIN submissions s ON s.id = p.submission_id
+    LEFT JOIN versions v ON v.id = p.version_id
     LEFT JOIN assignments a ON a.id = s.assignment_id
     LEFT JOIN users su ON su.id = s.student_id
     WHERE p.class_id = ? ORDER BY p.id DESC LIMIT 50`).all(cls.id);
@@ -362,8 +363,9 @@ app.get('/api/posts/:pid', wrap((req, res) => {
   const p = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.pid) || fail(404, 'Post not found');
   const cls = classFor(req, p.class_id);
   if (!p.submission_id) fail(404, 'This post has no project');
-  const row = db.prepare(`SELECT s.xml, a.title AS assignment_title, a.mode, u.name AS student_name FROM submissions s
-    JOIN assignments a ON a.id = s.assignment_id JOIN users u ON u.id = s.student_id WHERE s.id = ?`).get(p.submission_id)
+  const row = db.prepare(`SELECT COALESCE(v.xml, s.xml) AS xml, a.title AS assignment_title, a.mode, u.name AS student_name FROM submissions s
+    JOIN assignments a ON a.id = s.assignment_id JOIN users u ON u.id = s.student_id
+    LEFT JOIN versions v ON v.id = ? AND v.submission_id = s.id WHERE s.id = ?`).get(p.version_id, p.submission_id)
     || fail(404, 'Project no longer exists');
   res.json({ ...row, class: { id: cls.id, name: cls.name } });
 }));
@@ -423,7 +425,7 @@ app.get('/api/assignments/:aid', wrap((req, res) => {
     res.json({ ...base, submissions });
   } else {
     const mine = db.prepare('SELECT id, status, stars, feedback, updated_at, submitted_at, tests_passed, tests_total FROM submissions WHERE assignment_id = ? AND student_id = ?').get(a.id, req.user.id);
-    res.json({ ...base, submission: mine || null });
+    res.json({ ...base, submission: mine ? { ...mine, versions: versionsOf(mine.id) } : null });
   }
 }));
 
@@ -439,6 +441,13 @@ app.get('/api/assignments/:aid/project', wrap((req, res) => {
   res.json({ xml: xml || null });
 }));
 
+// ---------- turned-in versions ----------
+// Snap! stores a picture of the stage inside the project, so two saves of the same blocks can differ there
+const fingerprint = xml => crypto.createHash('sha256').update(String(xml || '').replace(/<(thumbnail|pentrails)>[\s\S]*?<\/\1>/g, '')).digest('hex');
+const versionsOf = sid => db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at
+  FROM versions WHERE submission_id = ? ORDER BY number`).all(sid);
+const latestVersion = sid => db.prepare('SELECT * FROM versions WHERE submission_id = ? ORDER BY number DESC LIMIT 1').get(sid);
+
 app.put('/api/assignments/:aid/submission', wrap((req, res) => {
   const { a, cls } = assignmentFor(req, req.params.aid);
   if (req.user.role !== 'student') fail(403, 'Only students submit work');
@@ -446,23 +455,35 @@ app.put('/api/assignments/:aid/submission', wrap((req, res) => {
   const thumb = typeof req.body.thumbnail === 'string' && req.body.thumbnail.startsWith('data:image/') ? req.body.thumbnail : null;
   const submit = !!req.body.submit;
   const existing = db.prepare('SELECT * FROM submissions WHERE assignment_id = ? AND student_id = ?').get(a.id, req.user.id);
-  let status = existing ? existing.status : 'draft';
-  if (submit) status = 'submitted';
-  else if (status === 'reviewed') status = 'reviewed'; // keep reviewed state on plain saves
-  if (existing) {
-    db.prepare(`UPDATE submissions SET xml = ?, thumbnail = COALESCE(?, thumbnail), status = ?, updated_at = unixepoch(),
-      submitted_at = CASE WHEN ? THEN unixepoch() ELSE submitted_at END WHERE id = ?`).run(xml, thumb, status, submit ? 1 : 0, existing.id);
-  } else {
-    db.prepare(`INSERT INTO submissions (assignment_id, student_id, xml, thumbnail, status, submitted_at) VALUES (?,?,?,?,?,?)`)
-      .run(a.id, req.user.id, xml, thumb, status, submit ? Math.floor(Date.now() / 1000) : null);
-  }
+  const last = existing && latestVersion(existing.id);
+  const repeated = submit && !!last && fingerprint(last.xml) === fingerprint(xml); // a retry is not a second delivery
+  const deliver = submit && !repeated;
+  const status = deliver ? 'submitted' : existing ? existing.status : 'draft'; // a draft save never changes the state
+  const number = deliver ? (last ? last.number : 0) + 1 : last?.number;
+  db.exec('BEGIN');
+  try {
+    let sid = existing?.id;
+    if (existing) {
+      db.prepare(`UPDATE submissions SET xml = ?, thumbnail = COALESCE(?, thumbnail), status = ?, updated_at = unixepoch(),
+        submitted_at = CASE WHEN ? THEN unixepoch() ELSE submitted_at END WHERE id = ?`).run(xml, thumb, status, deliver ? 1 : 0, sid);
+    } else {
+      sid = db.prepare(`INSERT INTO submissions (assignment_id, student_id, xml, thumbnail, status, submitted_at) VALUES (?,?,?,?,?,?)`)
+        .run(a.id, req.user.id, xml, thumb, status, deliver ? Math.floor(Date.now() / 1000) : null).lastInsertRowid;
+    }
+    if (deliver) {
+      const tested = existing && existing.tests_xml_hash === fingerprint(xml); // only a score of this very code travels with it
+      db.prepare('INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total) VALUES (?,?,?,?,?,?)')
+        .run(sid, number, xml, thumb, tested ? existing.tests_passed : null, tested ? existing.tests_total : null);
+    }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
   liveSync.saved(a.id, req.user.id);
   let awarded = 0;
   if (submit && a.reward > 0 && !(existing && existing.submitted_at)) {
     awardPoints(cls.id, req.user.id, `Turned in “${a.title}”`, '📬', a.reward, 'submission');
     awarded = a.reward;
   }
-  res.json({ ok: true, status, awarded });
+  res.json({ ok: true, status, awarded, ...(submit ? { version: number, repeated } : {}) });
 }));
 
 // check program outputs against the tests (expected outputs of private tests never leave the server)
@@ -480,8 +501,15 @@ app.post('/api/assignments/:aid/check', wrap((req, res) => {
     const passed = results.filter(r => r.pass).length;
     const full = judged.length === tests.length;
     // a full run is remembered on their submission (shown to the teacher)
-    if (full) db.prepare('UPDATE submissions SET tests_passed = ?, tests_total = ? WHERE assignment_id = ? AND student_id = ?')
-      .run(passed, tests.length, a.id, req.user.id);
+    const work = full && db.prepare('SELECT id, xml FROM submissions WHERE assignment_id = ? AND student_id = ?').get(a.id, req.user.id);
+    if (work) {
+      const hash = fingerprint(work.xml);
+      db.prepare('UPDATE submissions SET tests_passed = ?, tests_total = ?, tests_xml_hash = ? WHERE id = ?').run(passed, tests.length, hash, work.id);
+      // turned in first, tested afterwards: the score also belongs to that delivery
+      const v = latestVersion(work.id);
+      if (v && v.tests_total === null && fingerprint(v.xml) === hash)
+        db.prepare('UPDATE versions SET tests_passed = ?, tests_total = ? WHERE id = ?').run(passed, tests.length, v.id);
+    }
     recordAttempt(a, req.user.id, judged, passed, full, req.body.code);
   }
   res.json({ results });
@@ -637,7 +665,10 @@ function submissionFor(req, sid) {
 app.get('/api/submissions/:sid', wrap((req, res) => {
   const { s, a, cls } = submissionFor(req, req.params.sid);
   const student = db.prepare('SELECT id, name, avatar FROM users WHERE id = ?').get(s.student_id);
-  res.json({ submission: s, assignment: { id: a.id, title: a.title, description: a.description, mode: a.mode, tests: testsFor(req.user, a) }, class: { id: cls.id, name: cls.name, color: cls.color }, student });
+  // `submission` holds the current draft; `version` is one turned-in copy (?version=N, the latest by default)
+  const version = req.query.version === undefined ? latestVersion(s.id)
+    : db.prepare('SELECT * FROM versions WHERE submission_id = ? AND number = ?').get(s.id, Number(req.query.version)) || fail(404, 'Version not found');
+  res.json({ versions: versionsOf(s.id), version: version || null, submission: s, assignment: { id: a.id, title: a.title, description: a.description, mode: a.mode, tests: testsFor(req.user, a) }, class: { id: cls.id, name: cls.name, color: cls.color }, student });
 }));
 
 // ---------- live sync: the teacher asks a student's open project to save now ----------
@@ -686,20 +717,32 @@ app.post('/api/submissions/:sid/sync', wrap(async (req, res) => {
   res.json({ synced, online, submission: fresh });
 }));
 
+// A review belongs to the version the teacher had open, even if the student turned in a newer one meanwhile.
 app.post('/api/submissions/:sid/review', wrap((req, res) => {
   needTeacher(req);
   const { s, a, cls } = submissionFor(req, req.params.sid);
   const stars = Math.max(0, Math.min(3, parseInt(req.body.stars, 10) || 0));
   const feedback = str(req.body.feedback, 3000);
-  db.prepare("UPDATE submissions SET status = 'reviewed', stars = ?, feedback = ? WHERE id = ?").run(stars, feedback, s.id);
-  const newStars = stars - (s.stars || 0); // only award the difference on re-review
-  if (newStars !== 0) awardPoints(cls.id, s.student_id, `${'⭐'.repeat(stars) || 'Review'} on “${a.title}”`, '🏅', newStars, 'review');
+  const target = req.body.version_id == null ? latestVersion(s.id)
+    : db.prepare('SELECT * FROM versions WHERE id = ? AND submission_id = ?').get(Number(req.body.version_id), s.id) || fail(404, 'Version not found');
+  let total = stars, shown = feedback, status = 'reviewed';
+  if (target) {
+    db.prepare('UPDATE versions SET stars = ?, feedback = ?, reviewed_at = unixepoch() WHERE id = ?').run(stars, feedback, target.id);
+    const all = versionsOf(s.id);
+    total = Math.max(0, ...all.map(v => v.stars || 0)); // points follow the best version: sending work again earns nothing extra
+    shown = all.filter(v => v.reviewed_at).pop().feedback;
+    status = all[all.length - 1].reviewed_at ? 'reviewed' : 'submitted';
+  }
+  db.prepare('UPDATE submissions SET status = ?, stars = ?, feedback = ? WHERE id = ?').run(status, total, shown, s.id);
+  const newStars = total - (s.stars || 0); // only award the difference on re-review
+  if (newStars !== 0) awardPoints(cls.id, s.student_id, `${'⭐'.repeat(total) || 'Review'} on “${a.title}”`, '🏅', newStars, 'review');
   if (req.body.share) {
     const student = db.prepare('SELECT name FROM users WHERE id = ?').get(s.student_id);
     const text = str(req.body.shareText, 2000) || `Check out ${student.name}'s project for “${a.title}”! 🎉`;
-    db.prepare('INSERT INTO posts (class_id, author_id, text, submission_id) VALUES (?,?,?,?)').run(cls.id, req.user.id, text, s.id);
+    db.prepare('INSERT INTO posts (class_id, author_id, text, submission_id, version_id) VALUES (?,?,?,?,?)')
+      .run(cls.id, req.user.id, text, s.id, target ? target.id : null);
   }
-  res.json({ ok: true });
+  res.json({ ok: true, status });
 }));
 
 // ---------- static ----------
