@@ -176,6 +176,10 @@ test('a hint that states a hidden expected output is not shown or stored', async
   assert.doesNotMatch(JSON.stringify(blocked.body), /hidden-answer-42/i);
   assert.equal((await nora('GET', `/api/assignments/${aid}/hints`)).body.hints.length, 0);
 
+  // a longer word on the student's screen does not make the answer public
+  await run(nora, aid, OFF_BY_ONE + '\n# hidden-answer-420');
+  assert.equal((await askHint(nora, aid)).status, 502);
+
   // naming what the student can already see is fine
   reply = (name, user) => name === 'hint' ? content({ ...HINT, hint: 'Count how many times step appears.' }) : wellBehaved(name, user);
   assert.equal((await askHint(nora, aid)).status, 200);

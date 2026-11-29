@@ -112,7 +112,8 @@ ${earlier.length ? `\nHints already given, which did not solve it yet:\n${earlie
 }
 
 // The model never receives hidden expected outputs, but it can infer them from the rest. Last check before showing a hint.
-// shortcut: literal matches of 3+ characters only; a paraphrased or shorter answer gets through, review real hint logs.
+// shortcut: whole-word literal matches of 3+ characters only. A paraphrased or shorter answer, or one the student's own
+// screen already shows as a word, gets through: review real hint logs.
 function revealsHidden(text, a, tests, run, code) {
   const flat = s => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
   // what the student can already see is no secret
@@ -120,8 +121,10 @@ function revealsHidden(text, a, tests, run, code) {
   const said = flat(text);
   return tests.some(t => {
     const secret = t.public ? '' : flat(t.expected);
-    if (secret.length < 3 || seen.includes(secret)) return false;
-    return new RegExp(`(?<![\\p{L}\\p{N}])${secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(said);
+    if (secret.length < 3) return false;
+    // whole words on both sides: "120" is not made public by a "1200" on screen
+    const word = new RegExp(`(?<![\\p{L}\\p{N}])${secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u');
+    return word.test(said) && !word.test(seen);
   });
 }
 
