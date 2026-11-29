@@ -239,6 +239,10 @@ a.sub-card:hover .meta { background: var(--wash); }
 .editor-body iframe { flex: 1; border: 0; min-width: 0; background: white; }
 .side { width: 330px; flex: none; background: var(--card); border-left: 1px solid var(--line); padding: 16px; overflow: auto; }
 .side.collapsed { display: none; }
+.chat-log { height: min(320px, 45vh); overflow: auto; margin-bottom: 12px; padding: 8px; background: var(--wash); border-radius: 12px; }
+.chat-msg { margin: 0 0 8px; max-width: 85%; padding: 8px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-msg.mine { margin-left: auto; background: var(--well); }
+.chat-msg small { display: block; color: var(--muted); }
 .compare { flex-wrap: wrap; overflow: auto; }
 .compare section { flex: 1 1 480px; display: flex; flex-direction: column; min-height: 420px; border-left: 1px solid var(--line); }
 .compare section h3 { margin: 0; padding: 6px 12px; }

@@ -170,4 +170,17 @@ if (!cols('assignments').includes('reference_xml')) db.exec('ALTER TABLE assignm
 if (!cols('assignments').includes('reference_published_at')) db.exec('ALTER TABLE assignments ADD COLUMN reference_published_at INTEGER');
 if (!cols('versions').includes('reflection')) db.exec('ALTER TABLE versions ADD COLUMN reflection TEXT');
 
+// private teacher-student messages: one thread per student and class
+db.exec(`
+CREATE TABLE IF NOT EXISTS messages (
+  id          INTEGER PRIMARY KEY,
+  class_id    INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  student_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  author_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text        TEXT NOT NULL,
+  created_at  INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(class_id, student_id, id);
+`);
+
 module.exports = db;
