@@ -353,7 +353,7 @@ test('the tutor answers about one run, within the teacher limit, and the referen
   const app = await withProvider();
   const { teacher, nora, pol, aid } = await classroom(app);
   const path = `/api/assignments/${aid}/tutor`;
-  const ANSWER = { answer: 'What did it print when you entered 1?', experiment: 'Predict it, then run.' };
+  const ANSWER = { language: 'English', answer: 'What did it print when you entered 1?', experiment: 'Predict it, then run.' };
   reply = (name, user) => name === 'tutor' ? content(ANSWER) : wellBehaved(name, user);
   calls.length = 0;
   const sent = () => calls.filter(c => c.name === 'tutor').at(-1);
@@ -386,7 +386,7 @@ test('the tutor answers about one run, within the teacher limit, and the referen
   reply = () => ({ status: 500, body: { error: { message: 'down' } } });
   assert.equal((await ask(nora, 'Hello?')).status, 502);
   assert.equal((await run(nora, aid, OFF_BY_ONE)).status, 200);
-  reply = () => content({ answer: 'It should print HIDDEN-ANSWER-42.', experiment: '' });
+  reply = () => content({ language: 'English', answer: 'It should print HIDDEN-ANSWER-42.', experiment: '' });
   assert.equal((await ask(nora, 'Tell me')).status, 502);
   assert.equal(await count(), before);
 
