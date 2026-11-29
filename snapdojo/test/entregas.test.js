@@ -337,3 +337,47 @@ test('the reference stays with the teacher until published, then sits next to a 
   await teacher('PUT', path, { published: false });
   await nora('GET', path, undefined, 404);
 });
+
+test('a private thread belongs to one student and the class teacher, and survives a restart', async () => {
+  const app = await startApp();
+  const { teacher, nora, pol, classId } = await classroom(app);
+  const { students } = await teacher('GET', `/api/classes/${classId}`);
+  const noraId = students.find(s => s.name === 'Nora').id;
+  const thread = `/api/classes/${classId}/messages/${noraId}`;
+
+  await nora('POST', thread, { text: '   ' }, 400);
+  await nora('POST', thread, { text: 'I do not get test 2' });
+  assert.equal((await teacher('GET', `/api/classes/${classId}`)).students.find(s => s.id === noraId).wrote, true);
+  await teacher('POST', thread, { text: 'Predict it first' });
+  const mine = await nora('GET', `/api/classes/${classId}`);
+  assert.equal(mine.teacher_wrote, true);
+  assert.ok(!mine.students.some(s => 'wrote' in s), 'students learn nothing about other threads');
+  assert.equal((await pol('GET', `/api/classes/${classId}`)).teacher_wrote, false);
+
+  const { messages } = await nora('GET', thread);
+  assert.deepEqual(messages.map(m => m.text), ['I do not get test 2', 'Predict it first']);
+  assert.deepEqual((await teacher('GET', `${thread}?after=${messages[0].id}`)).messages.map(m => m.text), ['Predict it first']);
+
+  await pol('GET', thread, undefined, 403);
+  await pol('POST', thread, { text: 'hi' }, 403);
+  const other = app.client();
+  await other('POST', '/api/auth/register', { name: 'Other', email: 'other-chat@example.test', password: 'test-password' });
+  await other('GET', thread, undefined, 403);
+  await other('POST', thread, { text: 'hi' }, 403);
+  await app.client()('GET', thread, undefined, 401);
+  // the id of a student from somewhere else does not open a thread in this class
+  const { id: otherClass } = await other('POST', '/api/classes', { name: 'Other' });
+  await other('GET', `/api/classes/${otherClass}/messages/${noraId}`, undefined, 404);
+
+  await app.stop();
+  const restarted = await startApp(app.dataDir);
+  const again = restarted.client();
+  await again('POST', '/api/auth/login', { email: (await teacherEmail(restarted.dataDir)), password: 'test-password' });
+  assert.equal((await again('GET', thread)).messages.length, 2);
+});
+
+function teacherEmail(dataDir) {
+  const db = new DatabaseSync(path.join(dataDir, 'snapdojo.db'), { readOnly: true });
+  try { return db.prepare("SELECT email FROM users WHERE id = (SELECT MIN(id) FROM users WHERE role = 'teacher')").get().email; }
+  finally { db.close(); }
+}

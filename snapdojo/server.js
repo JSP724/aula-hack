@@ -259,6 +259,11 @@ app.get('/api/classes/:id', wrap((req, res) => {
     SELECT u.id, u.name, u.avatar, ${isTeacher ? 'u.login_code,' : ''}
       COALESCE((SELECT SUM(points) FROM points p WHERE p.class_id = ? AND p.student_id = u.id), 0) AS points
     FROM users u JOIN enrollments e ON e.student_id = u.id WHERE e.class_id = ? ORDER BY u.name COLLATE NOCASE`).all(cls.id, cls.id);
+  // who wrote last in each private thread, told only to the two people in it
+  const lastAuthor = db.prepare('SELECT author_id FROM messages WHERE class_id = ? AND student_id = ? ORDER BY id DESC LIMIT 1');
+  const wroteLast = sid => lastAuthor.get(cls.id, sid)?.author_id;
+  if (isTeacher) students.forEach(s => { s.wrote = wroteLast(s.id) === s.id; });
+  const teacherWrote = !isTeacher && wroteLast(req.user.id) === cls.teacher_id;
   const behaviors = db.prepare('SELECT * FROM behaviors WHERE class_id = ? ORDER BY points DESC, id').all(cls.id);
   const assignments = db.prepare(`
     SELECT a.id, a.title, a.description, a.reward, a.due_date, a.created_at, a.mode,
@@ -267,7 +272,7 @@ app.get('/api/classes/:id', wrap((req, res) => {
       ${isTeacher ? '' : `, (SELECT status FROM submissions s WHERE s.assignment_id = a.id AND s.student_id = ${Number(req.user.id)}) AS my_status`}
     FROM assignments a WHERE a.class_id = ? ORDER BY a.created_at DESC`).all(cls.id);
   const teacher = db.prepare('SELECT name, avatar FROM users WHERE id = ?').get(cls.teacher_id);
-  res.json({ class: cls, teacher, students, behaviors, assignments });
+  res.json({ class: cls, teacher, students, behaviors, assignments, teacher_wrote: teacherWrote });
 }));
 
 // students
@@ -310,6 +315,24 @@ app.delete('/api/classes/:id/students/:sid', wrap((req, res) => {
   db.prepare('DELETE FROM enrollments WHERE class_id = ? AND student_id = ?').run(cls.id, s.id);
   // a student account that belongs to no class anymore is removed entirely
   if (!db.prepare('SELECT 1 FROM enrollments WHERE student_id = ?').get(s.id)) db.prepare('DELETE FROM users WHERE id = ?').run(s.id);
+  res.json({ ok: true });
+}));
+
+// private messages: read and written by that student and the class teacher only
+function threadFor(req) {
+  const cls = classFor(req, req.params.id);
+  const student = studentInClass(cls, req.params.sid);
+  if (req.user.role === 'student' && req.user.id !== student.id) fail(403, 'Not your conversation');
+  return [cls.id, student.id];
+}
+app.get('/api/classes/:id/messages/:sid', wrap((req, res) => {
+  res.json({ messages: db.prepare('SELECT id, author_id, text, created_at FROM messages WHERE class_id = ? AND student_id = ? AND id > ? ORDER BY id LIMIT 500')
+    .all(...threadFor(req), Number(req.query.after) || 0) });
+}));
+app.post('/api/classes/:id/messages/:sid', wrap((req, res) => {
+  const thread = threadFor(req);
+  const text = str(req.body.text, 2000) || fail(400, 'Write something first');
+  db.prepare('INSERT INTO messages (class_id, student_id, author_id, text) VALUES (?,?,?,?)').run(...thread, req.user.id, text);
   res.json({ ok: true });
 }));
 

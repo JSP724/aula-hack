@@ -434,6 +434,7 @@ async function viewClass(id, tab) {
   page([{ label: c.name }], `
     <div class="class-head" style="background:${esc(c.color)}">
       <div class="grow"><h1>${esc(c.name)}</h1><div style="opacity:.85">with ${esc(data.teacher.name)}</div></div>
+      ${isTeacher ? '' : `<button class="sm" id="chat">💬 Message your teacher${data.teacher_wrote ? ' (new reply)' : ''}</button>`}
       <div class="stats">
         ${isTeacher
           ? `<div><b>${data.students.length}</b>students</div><div><b>${total}</b>class points</div><div><b>${toReview}</b>to review</div>`
@@ -442,6 +443,7 @@ async function viewClass(id, tab) {
     </div>
     <nav class="navtabs">${tabs.map(([k, l]) => `<a href="#/class/${id}/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</nav>
     <section id="tab"></section>`);
+  if (!isTeacher) $('#chat').onclick = () => openChat(c.id, state.user.id, data.teacher.name);
   const root = $('#tab');
   ({ students: tabStudents, projects: tabProjects, story: tabStory, codes: tabCodes, settings: tabSettings, points: tabMyPoints, classmates: tabClassmates })[tab](root, data);
 }
@@ -464,7 +466,7 @@ function tabStudents(root, data) {
       ${data.students.length ? `<div class="student whole" id="whole"><div class="big">🏫</div><div class="name">Whole class</div></div>` : ''}
       ${data.students.map(s => `<div class="student" data-id="${s.id}">
         <span class="pts ${ptsClass(s.points)}">${s.points}</span>
-        ${avatar(s.avatar, 72)}<div class="name">${esc(s.name)}</div></div>`).join('')}
+        ${avatar(s.avatar, 72)}<div class="name">${esc(s.name)}</div>${s.wrote ? '<div class="small">💬 Wrote to you</div>' : ''}</div>`).join('')}
     </div>`;
   const awardBtn = $('#award-selected', root);
   const refreshSel = () => {
@@ -502,7 +504,7 @@ function awardModal(data, ids) {
       <button class="ghost sm" data-close>✕</button></header>
     <div class="seg"><button class="good" data-seg="pos">Positive</button><button class="ghost" data-seg="neg">Needs work</button></div>
     <div data-pane="pos">${grid(pos)}</div><div data-pane="neg" class="hidden">${grid(neg)}</div>
-    ${single ? `<div class="row" style="margin-top:16px"><button class="ghost sm" id="hist">📜 History</button><button class="ghost sm" id="edit">✏️ Edit student</button></div>` : ''}`,
+    ${single ? `<div class="row" style="margin-top:16px"><button class="ghost sm" id="hist">📜 History</button><button class="ghost sm" id="edit">✏️ Edit student</button><button class="ghost sm" id="chat">💬 Message${single.wrote ? ' (new)' : ''}</button></div>` : ''}`,
   (m, close) => {
     $$('[data-seg]', m).forEach(b => b.onclick = () => {
       $$('[data-seg]', m).forEach(x => { x.className = x === b ? (b.dataset.seg === 'pos' ? 'good' : 'bad') : 'ghost'; });
@@ -518,7 +520,42 @@ function awardModal(data, ids) {
     if (single) {
       $('#hist', m).onclick = () => { close(); historyModal(id, single.id, `${single.name}'s points`); };
       $('#edit', m).onclick = () => { close(); editStudentModal(id, single); };
+      $('#chat', m).onclick = () => { close(); openChat(id, single.id, single.name); };
     }
+  });
+}
+
+// private teacher-student thread; it refreshes while open, like the rest of the classroom
+function openChat(classId, studentId, title) {
+  const url = `/api/classes/${classId}/messages/${studentId}`;
+  modal(`<header><h2>💬 ${esc(title)}</h2><button class="ghost sm" data-close>✕</button></header>
+    <div class="chat-log" role="log" aria-live="polite"><p class="small muted empty-chat">No messages yet. Only the two of you can read this.</p></div>
+    <form><textarea rows="2" maxlength="2000" aria-label="Message" placeholder="Write a message"></textarea>
+      <div class="error" role="alert"></div><div class="row end"><button>Send</button></div></form>`, m => {
+    const log = $('.chat-log', m), form = $('form', m), box = $('textarea', m);
+    let last = 0, loading = null;
+    const load = () => loading ||= (async () => {
+      try {
+        const { messages } = await api('GET', `${url}?after=${last}`);
+        for (const msg of messages) {
+          last = msg.id;
+          log.insertAdjacentHTML('beforeend', `<p class="chat-msg ${msg.author_id === state.user.id ? 'mine' : ''}"><span>${esc(msg.text)}</span><small>${ago(msg.created_at)}</small></p>`);
+        }
+        if (messages.length) { $('.empty-chat', log)?.remove(); log.scrollTop = log.scrollHeight; }
+      } catch (e) { formError(m, e.message); }
+      finally { loading = null; }
+    })();
+    load();
+    const timer = setInterval(() => (m.isConnected ? load() : clearInterval(timer)), 3000);
+    form.onsubmit = async e => {
+      e.preventDefault(); formError(m);
+      const text = box.value.trim(), button = $('button', form);
+      if (!text) return;
+      button.disabled = true;
+      try { await api('POST', url, { text }); box.value = ''; await loading; await load(); }
+      catch (err) { formError(m, err.message); }
+      finally { button.disabled = false; box.focus(); }
+    };
   });
 }
 
@@ -1206,6 +1243,7 @@ async function viewWork(aid) {
      <span class="save-state" id="save-state" role="status"></span><div class="grow"></div>
      <button class="ghost sm" id="toggle" aria-controls="side" aria-expanded="true">📋 Instructions</button>
      ${hasTerminalTests ? '<button class="ghost sm" id="open-tests" disabled>🧪 Open tests</button>' : ''}
+     <button class="ghost sm" id="chat">💬 Teacher</button>
      <button class="ghost sm" id="save" disabled>💾 Save</button>
      <button class="good sm" id="submit" disabled>📬 ${sub && sub.status !== 'draft' ? 'Turn in again' : 'Turn in'}</button>`,
     `<div id="fb">${feedbackHTML()}</div>${a.bug_hunt ? `<div class="bug-banner"><b>🐞 Bug hunt</b><br>This program has a bug. Run the tests, work out what goes wrong and fix it. Change as little as you can: no need to rewrite it!</div>` : ''}<h3>Instructions</h3><p class="desc">${esc(a.description) || '<span class="muted">Have fun building!</span>'}</p>
@@ -1222,6 +1260,7 @@ async function viewWork(aid) {
   };
   referenceBox(!!sub?.versions?.length);
   const testScore = $('#test-score');
+  $('#chat').onclick = () => openChat(c.id, state.user.id, 'Your teacher');
   const narrowEditor = matchMedia('(max-width: 860px)');
   if (sub?.status === 'draft' && !sub.feedback && narrowEditor.matches) setEditorSide(false);
 
@@ -1457,6 +1496,7 @@ async function viewReview(sid) {
        ${versions.map(v => `<option value="${v.number}" ${shown?.number === v.number ? 'selected' : ''}>Version ${v.number}${v.reviewed_at ? ' · reviewed' : ''}${v.rebuilt ? ' · saved again after turn-in' : ''}</option>`).join('')}
        <option value="draft" ${shown ? '' : 'selected'}>Current draft (not turned in)</option></select>
      <span class="save-state" id="save-state" role="status"></span><div class="grow"></div>
+     <button class="ghost sm" id="chat">💬 Message</button>
      <button class="ghost sm" id="sync" title="Ask ${esc(st.name)}'s open project to save now, then load the latest version">🔄 Sync</button>
      <button class="ghost sm" id="prev" ${prev ? '' : 'disabled'}>← ${prev ? esc(prev.name) : 'Prev'}</button>
      <button class="ghost sm" id="next" ${next ? '' : 'disabled'}>${next ? esc(next.name) : 'Next'} →</button>
@@ -1477,6 +1517,7 @@ async function viewReview(sid) {
   });
   $$('[data-star]').forEach(b => b.onclick = () => { stars = stars === Number(b.dataset.star) ? 0 : Number(b.dataset.star); paintStars(); });
   paintStars();
+  $('#chat').onclick = () => openChat(c.id, st.id, st.name);
   // the draft can only be commented while nothing has been turned in
   const describe = () => {
     $('#reflection').innerHTML = shown?.reflection ? `<p class="small muted">What they say they fixed</p><p class="desc">${esc(shown.reflection)}</p>` : '';
