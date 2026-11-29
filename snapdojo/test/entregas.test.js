@@ -297,3 +297,87 @@ test('a database from before versions keeps what had been turned in', async () =
     await app.stop();
   }
 });
+
+test('the reference stays with the teacher until published, then sits next to a delivery', async () => {
+  const app = await startApp();
+  const { teacher, nora, pol, classId, aid, send, mine } = await classroom(app);
+  const path = `/api/assignments/${aid}/reference`;
+  const REF = project('REFERENCE');
+  await send(nora, A, true);
+
+  await teacher('PUT', path, { published: true }, 400);
+  await teacher('PUT', path, { xml: REF });
+  assert.deepEqual(await teacher('GET', path), { xml: REF, published: false });
+  await nora('GET', path, undefined, 404);
+  await nora('PUT', path, { published: true }, 403);
+  const hidden = await nora('GET', `/api/assignments/${aid}`);
+  assert.ok(!JSON.stringify(hidden).includes('REFERENCE'));
+  assert.equal(hidden.assignment.reference_published, false);
+  const versionId = (await teacher('GET', `/api/submissions/${hidden.submission.id}`)).version.id;
+  await nora('PUT', `/api/assignments/${aid}/reflection`, { version_id: versionId, text: 'too soon' }, 404);
+
+  await teacher('PUT', path, { published: true });
+  assert.ok(!JSON.stringify(await nora('GET', `/api/assignments/${aid}`)).includes('REFERENCE'), 'only the reference route sends it');
+  await pol('GET', path, undefined, 409); // nothing turned in yet
+  await send(nora, B, true);
+  const seen = await nora('GET', path);
+  assert.deepEqual([seen.xml, seen.versions, seen.version.xml], [REF, [1, 2], B]);
+  assert.equal((await nora('GET', `${path}?version=1`)).version.xml, A);
+  await nora('PUT', `/api/assignments/${aid}/reflection`, { version_id: versionId, text: 'The loop ran one time less' });
+  assert.equal((await teacher('GET', `/api/submissions/${(await mine(nora)).id}?version=1`)).version.reflection, 'The loop ran one time less');
+  await send(pol, B, true);
+  await pol('PUT', `/api/assignments/${aid}/reflection`, { version_id: versionId, text: 'not mine' }, 404);
+
+  const outsider = app.client();
+  await outsider('POST', '/api/auth/register', { name: 'Other', email: 'other-ref@example.test', password: 'test-password' });
+  await outsider('GET', path, undefined, 403);
+  await outsider('PUT', path, { xml: B }, 403);
+  await teacher('PUT', `/api/assignments/${aid}`, { mode: 'python' }, 409);
+
+  await teacher('PUT', path, { published: false });
+  await nora('GET', path, undefined, 404);
+});
+
+test('a private thread belongs to one student and the class teacher, and survives a restart', async () => {
+  const app = await startApp();
+  const { teacher, nora, pol, classId } = await classroom(app);
+  const { students } = await teacher('GET', `/api/classes/${classId}`);
+  const noraId = students.find(s => s.name === 'Nora').id;
+  const thread = `/api/classes/${classId}/messages/${noraId}`;
+
+  await nora('POST', thread, { text: '   ' }, 400);
+  await nora('POST', thread, { text: 'I do not get test 2' });
+  assert.equal((await teacher('GET', `/api/classes/${classId}`)).students.find(s => s.id === noraId).wrote, true);
+  await teacher('POST', thread, { text: 'Predict it first' });
+  const mine = await nora('GET', `/api/classes/${classId}`);
+  assert.equal(mine.teacher_wrote, true);
+  assert.ok(!mine.students.some(s => 'wrote' in s), 'students learn nothing about other threads');
+  assert.equal((await pol('GET', `/api/classes/${classId}`)).teacher_wrote, false);
+
+  const { messages } = await nora('GET', thread);
+  assert.deepEqual(messages.map(m => m.text), ['I do not get test 2', 'Predict it first']);
+  assert.deepEqual((await teacher('GET', `${thread}?after=${messages[0].id}`)).messages.map(m => m.text), ['Predict it first']);
+
+  await pol('GET', thread, undefined, 403);
+  await pol('POST', thread, { text: 'hi' }, 403);
+  const other = app.client();
+  await other('POST', '/api/auth/register', { name: 'Other', email: 'other-chat@example.test', password: 'test-password' });
+  await other('GET', thread, undefined, 403);
+  await other('POST', thread, { text: 'hi' }, 403);
+  await app.client()('GET', thread, undefined, 401);
+  // the id of a student from somewhere else does not open a thread in this class
+  const { id: otherClass } = await other('POST', '/api/classes', { name: 'Other' });
+  await other('GET', `/api/classes/${otherClass}/messages/${noraId}`, undefined, 404);
+
+  await app.stop();
+  const restarted = await startApp(app.dataDir);
+  const again = restarted.client();
+  await again('POST', '/api/auth/login', { email: (await teacherEmail(restarted.dataDir)), password: 'test-password' });
+  assert.equal((await again('GET', thread)).messages.length, 2);
+});
+
+function teacherEmail(dataDir) {
+  const db = new DatabaseSync(path.join(dataDir, 'snapdojo.db'), { readOnly: true });
+  try { return db.prepare("SELECT email FROM users WHERE id = (SELECT MIN(id) FROM users WHERE role = 'teacher')").get().email; }
+  finally { db.close(); }
+}

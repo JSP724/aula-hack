@@ -256,6 +256,11 @@ app.get('/api/classes/:id', wrap((req, res) => {
     SELECT u.id, u.name, u.avatar, ${isTeacher ? 'u.login_code,' : ''}
       COALESCE((SELECT SUM(points) FROM points p WHERE p.class_id = ? AND p.student_id = u.id), 0) AS points
     FROM users u JOIN enrollments e ON e.student_id = u.id WHERE e.class_id = ? ORDER BY u.name COLLATE NOCASE`).all(cls.id, cls.id);
+  // who wrote last in each private thread, told only to the two people in it
+  const lastAuthor = db.prepare('SELECT author_id FROM messages WHERE class_id = ? AND student_id = ? ORDER BY id DESC LIMIT 1');
+  const wroteLast = sid => lastAuthor.get(cls.id, sid)?.author_id;
+  if (isTeacher) students.forEach(s => { s.wrote = wroteLast(s.id) === s.id; });
+  const teacherWrote = !isTeacher && wroteLast(req.user.id) === cls.teacher_id;
   const behaviors = db.prepare('SELECT * FROM behaviors WHERE class_id = ? ORDER BY points DESC, id').all(cls.id);
   const assignments = db.prepare(`
     SELECT a.id, a.title, a.description, a.reward, a.due_date, a.created_at, a.mode,
@@ -264,7 +269,7 @@ app.get('/api/classes/:id', wrap((req, res) => {
       ${isTeacher ? '' : `, (SELECT status FROM submissions s WHERE s.assignment_id = a.id AND s.student_id = ${Number(req.user.id)}) AS my_status`}
     FROM assignments a WHERE a.class_id = ? ORDER BY a.created_at DESC`).all(cls.id);
   const teacher = db.prepare('SELECT name, avatar FROM users WHERE id = ?').get(cls.teacher_id);
-  res.json({ class: cls, teacher, students, behaviors, assignments });
+  res.json({ class: cls, teacher, students, behaviors, assignments, teacher_wrote: teacherWrote });
 }));
 
 // students
@@ -307,6 +312,24 @@ app.delete('/api/classes/:id/students/:sid', wrap((req, res) => {
   db.prepare('DELETE FROM enrollments WHERE class_id = ? AND student_id = ?').run(cls.id, s.id);
   // a student account that belongs to no class anymore is removed entirely
   if (!db.prepare('SELECT 1 FROM enrollments WHERE student_id = ?').get(s.id)) db.prepare('DELETE FROM users WHERE id = ?').run(s.id);
+  res.json({ ok: true });
+}));
+
+// private messages: read and written by that student and the class teacher only
+function threadFor(req) {
+  const cls = classFor(req, req.params.id);
+  const student = studentInClass(cls, req.params.sid);
+  if (req.user.role === 'student' && req.user.id !== student.id) fail(403, 'Not your conversation');
+  return [cls.id, student.id];
+}
+app.get('/api/classes/:id/messages/:sid', wrap((req, res) => {
+  res.json({ messages: db.prepare('SELECT id, author_id, text, created_at FROM messages WHERE class_id = ? AND student_id = ? AND id > ? ORDER BY id LIMIT 500')
+    .all(...threadFor(req), Number(req.query.after) || 0) });
+}));
+app.post('/api/classes/:id/messages/:sid', wrap((req, res) => {
+  const thread = threadFor(req);
+  const text = str(req.body.text, 2000) || fail(400, 'Write something first');
+  db.prepare('INSERT INTO messages (class_id, student_id, author_id, text) VALUES (?,?,?,?)').run(...thread, req.user.id, text);
   res.json({ ok: true });
 }));
 
@@ -414,7 +437,7 @@ app.put('/api/assignments/:aid', wrap((req, res) => {
   const { a } = assignmentFor(req, req.params.aid, { teacherOnly: true });
   const mode = modeOf(req.body.mode) || a.mode;
   // a starter or student work is written for one editor and would not open in another
-  if (mode !== a.mode && (a.starter_xml || a.solution || a.bug_variants || db.prepare('SELECT 1 FROM submissions WHERE assignment_id = ?').get(a.id)))
+  if (mode !== a.mode && (a.starter_xml || a.reference_xml || a.solution || a.bug_variants || db.prepare('SELECT 1 FROM submissions WHERE assignment_id = ?').get(a.id)))
     fail(409, 'This project already has a starter or student work made for its current type, so the type cannot change. Create a new project instead.');
   const tests = req.body.tests === undefined ? a.tests : cleanTests(req.body.tests);
   // what a run is judged by: showing or hiding a case changes nothing about its result
@@ -448,6 +471,8 @@ app.get('/api/assignments/:aid', wrap((req, res) => {
   const tests = testsFor(req.user, a);
   const bugHunt = bugs.variantsOf(a).length > 0; // solution and planted bugs are teacher-only: never sent here
   const base = { assignment: { ...a, has_starter: !!a.starter_xml, starter_xml: undefined, solution: undefined, bug_variants: undefined, bug_hunt: bugHunt, tests,
+    reference_xml: undefined, reference_published_at: undefined, reference_published: !!a.reference_published_at,
+    has_reference: req.user.role === 'teacher' ? !!a.reference_xml : undefined,
     test_count: tests.length, public_test_count: tests.filter(t => t.public).length }, class: { id: cls.id, name: cls.name, color: cls.color } };
   if (req.user.role === 'teacher') {
     const submissions = db.prepare(`
@@ -461,6 +486,48 @@ app.get('/api/assignments/:aid', wrap((req, res) => {
     const mine = db.prepare('SELECT id, status, stars, feedback, updated_at, submitted_at, tests_passed, tests_total FROM submissions WHERE assignment_id = ? AND student_id = ?').get(a.id, req.user.id);
     res.json({ ...base, submission: mine ? { ...mine, versions: versionsOf(mine.id) } : null });
   }
+}));
+
+// ---------- teacher reference ----------
+// A student sees it only once published, and only next to work they have turned in.
+const deliveries = (aid, studentId) => db.prepare(`SELECT v.* FROM versions v JOIN submissions s ON s.id = v.submission_id
+  WHERE s.assignment_id = ? AND s.student_id = ? ORDER BY v.number`).all(aid, studentId);
+function publishedFor(req) {
+  const { a } = assignmentFor(req, req.params.aid);
+  if (req.user.role !== 'student') fail(403, 'Students only');
+  if (!a.reference_published_at) fail(404, 'Your teacher has not published a reference');
+  const mine = deliveries(a.id, req.user.id);
+  if (!mine.length) fail(409, 'Turn in your work first, then compare it with the reference');
+  return { a, mine };
+}
+
+app.get('/api/assignments/:aid/reference', wrap((req, res) => {
+  if (needUser(req).role === 'teacher') {
+    const { a } = assignmentFor(req, req.params.aid, { teacherOnly: true });
+    return res.json({ xml: a.reference_xml, published: !!a.reference_published_at });
+  }
+  const { a, mine } = publishedFor(req);
+  const shown = req.query.version ? mine.find(v => v.number === Number(req.query.version)) || fail(404, 'Version not found') : mine[mine.length - 1];
+  res.json({ xml: a.reference_xml, versions: mine.map(v => v.number),
+    version: { id: shown.id, number: shown.number, xml: shown.xml, reflection: shown.reflection } });
+}));
+
+app.put('/api/assignments/:aid/reference', wrap((req, res) => {
+  const { a } = assignmentFor(req, req.params.aid, { teacherOnly: true });
+  const xml = req.body.xml === undefined ? a.reference_xml : (typeof req.body.xml === 'string' && req.body.xml) || null;
+  const published = !!xml && (req.body.published === undefined ? !!a.reference_published_at : !!req.body.published);
+  if (req.body.published && !xml) fail(400, 'Save a reference before publishing it');
+  db.prepare('UPDATE assignments SET reference_xml = ?, reference_published_at = ? WHERE id = ?')
+    .run(xml, published ? a.reference_published_at || Math.floor(Date.now() / 1000) : null, a.id);
+  res.json({ published });
+}));
+
+// what the student says they fixed, kept with the delivery it is about
+app.put('/api/assignments/:aid/reflection', wrap((req, res) => {
+  const { mine } = publishedFor(req);
+  const v = mine.find(x => x.id === Number(req.body.version_id)) || fail(404, 'Version not found');
+  db.prepare('UPDATE versions SET reflection = ? WHERE id = ?').run(str(req.body.text, 2000) || null, v.id);
+  res.json({ ok: true });
 }));
 
 // project XML that should be loaded into Snap! for this user
@@ -488,7 +555,7 @@ const programHash = xml => {
     return depth === 0;
   }).join(''));
 };
-const versionsOf = sid =>db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt
+const versionsOf = sid =>db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt, reflection
   FROM versions WHERE submission_id = ? ORDER BY number`).all(sid);
 const latestVersion = sid => db.prepare('SELECT * FROM versions WHERE submission_id = ? ORDER BY number DESC LIMIT 1').get(sid);
 
