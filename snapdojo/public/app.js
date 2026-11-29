@@ -315,6 +315,7 @@ function viewLogin(continueTo, initialTab) {
         <label for="register-name">Your name</label><input id="register-name" name="name" autocomplete="name" required>
         <label for="register-email">Email</label><input id="register-email" name="email" type="email" autocomplete="username" required>
         <label for="register-password">Password</label><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="6" required>
+        <div id="invite" class="hidden"><label for="register-code">Invitation code</label><input id="register-code" name="code" type="password" autocomplete="off"></div>
         <button class="auth-submit">Create teacher account</button>
       </form>
       <div class="error" role="alert"></div>
@@ -351,6 +352,14 @@ function viewLogin(continueTo, initialTab) {
   submit('register', d => api('POST', '/api/auth/register', d));
   selectTab(initialTab);
   $(`form[data-form="${initialTab}"] input`, root)?.focus();
+  // a pilot server asks for an invitation code, or accepts no new teachers at all
+  api('GET', '/api/me').then(({ signup }) => {
+    if (signup === 'code' && $('#invite')) { $('#invite').classList.remove('hidden'); $('#register-code').required = true; }
+    if (signup === 'closed') {
+      $('[data-tab="register"]', root)?.classList.add('hidden');
+      if (initialTab === 'register' && $('#invite')) selectTab('login');
+    }
+  }).catch(() => {});
 }
 
 // ---------------- home ----------------

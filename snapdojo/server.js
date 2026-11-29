@@ -9,6 +9,11 @@ const bugs = require('./bugs');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.SNAPDOJO_HOST || '127.0.0.1';
+// Pilot rules (no open teacher sign-up, no unisolated Python) apply when asked for with AULA_PILOT=1, and always when the
+// app itself is reachable from other machines.
+const PILOT = process.env.AULA_PILOT === '1' || !['127.0.0.1', '::1', 'localhost'].includes(HOST);
+const SIGNUP_CODE = process.env.TEACHER_SIGNUP_CODE || '';
+const SECURE_COOKIE = process.env.AULA_PILOT === '1' ? '; Secure' : ''; // the pilot is served over HTTPS
 const SNAP_DIR = process.env.SNAP_DIR || path.join(__dirname, '..', 'Snap-12.4.0');
 
 if (!fs.existsSync(path.join(SNAP_DIR, 'src', 'gui.js'))) {
@@ -32,20 +37,31 @@ const SESSION_DAYS = 30;
 function sign(value) {
   return crypto.createHmac('sha256', SECRET).update(value).digest('base64url');
 }
+// Each account has a random key that its sessions are signed with: a deleted id that gets reused, or a reset login code,
+// no longer matches the old sessions.
+if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'session_key')) db.exec('ALTER TABLE users ADD COLUMN session_key TEXT');
+db.exec(`
+  UPDATE users SET session_key = lower(hex(randomblob(16))) WHERE session_key IS NULL;
+  CREATE TRIGGER IF NOT EXISTS users_session_key AFTER INSERT ON users WHEN NEW.session_key IS NULL
+  BEGIN UPDATE users SET session_key = lower(hex(randomblob(16))) WHERE id = NEW.id; END;
+`);
+const userById = id => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 function makeToken(uid) {
   const payload = `${uid}.${Date.now() + SESSION_DAYS * 864e5}`;
-  return `${payload}.${sign(payload)}`;
+  return `${payload}.${sign(`${payload}.${userById(uid).session_key}`)}`;
 }
+// the signed-in user, or null
 function readToken(token) {
   if (!token) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
-  const payload = `${parts[0]}.${parts[1]}`;
-  const expected = sign(payload);
+  const user = userById(Number(parts[0]));
+  if (!user) return null;
+  const expected = sign(`${parts[0]}.${parts[1]}.${user.session_key}`);
   if (expected.length !== parts[2].length ||
       !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(parts[2]))) return null;
   if (Number(parts[1]) < Date.now()) return null;
-  return Number(parts[0]);
+  return user;
 }
 function hashPassword(pw) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -75,7 +91,7 @@ function parseCookies(header = '') {
 }
 function setSession(res, uid) {
   res.setHeader('Set-Cookie',
-    `sd_session=${makeToken(uid)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`);
+    `sd_session=${makeToken(uid)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${SECURE_COOKIE}`);
 }
 
 const publicUser = u => u && ({ id: u.id, role: u.role, name: u.name, email: u.email, avatar: u.avatar });
@@ -87,8 +103,7 @@ app.use(express.json({ limit: '25mb' })); // Snap! projects with costumes can be
 app.use((req, res, next) => {
   // the web app uses the session cookie; IDE plugins (PyCharm) send the same token as a Bearer header
   const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '');
-  const uid = readToken(bearer ? bearer[1] : parseCookies(req.headers.cookie).sd_session);
-  req.user = uid ? db.prepare('SELECT * FROM users WHERE id = ?').get(uid) : null;
+  req.user = readToken(bearer ? bearer[1] : parseCookies(req.headers.cookie).sd_session);
   next();
 });
 
@@ -150,7 +165,12 @@ function awardPoints(classId, studentId, label, icon, pts, source = 'behavior') 
 }
 
 // ---------- auth ----------
+const signupMode = () => (!PILOT ? 'open' : SIGNUP_CODE ? 'code' : 'closed');
+const digest = s => crypto.createHash('sha256').update(String(s ?? '')).digest();
+
 app.post('/api/auth/register', wrap((req, res) => {
+  if (signupMode() === 'closed') fail(403, 'New teacher accounts are closed on this server');
+  if (signupMode() === 'code' && !crypto.timingSafeEqual(digest(req.body.code), digest(SIGNUP_CODE))) fail(403, 'That invitation code is not valid');
   const name = str(req.body.name, 80), email = str(req.body.email, 120).toLowerCase(), pw = req.body.password || '';
   if (!name || !email.includes('@') || pw.length < 6) fail(400, 'Name, valid email and a 6+ character password are required');
   if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) fail(409, 'That email is already registered');
@@ -182,7 +202,7 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/me', (req, res) => res.json({ user: publicUser(req.user) }));
+app.get('/api/me', (req, res) => res.json({ user: publicUser(req.user), signup: signupMode() }));
 
 app.post('/api/me/avatar', wrap((req, res) => {
   const u = needUser(req);
@@ -275,7 +295,8 @@ function studentInClass(cls, sid) {
 app.patch('/api/classes/:id/students/:sid', wrap((req, res) => {
   const cls = classFor(req, req.params.id, { teacherOnly: true });
   const s = studentInClass(cls, req.params.sid);
-  if (req.body.resetCode) db.prepare('UPDATE users SET login_code = ? WHERE id = ?').run(newStudentCode(), s.id);
+  // a new code also closes the sessions opened with the old one
+  if (req.body.resetCode) db.prepare('UPDATE users SET login_code = ?, session_key = lower(hex(randomblob(16))) WHERE id = ?').run(newStudentCode(), s.id);
   if (str(req.body.name)) db.prepare('UPDATE users SET name = ? WHERE id = ?').run(str(req.body.name, 60), s.id);
   res.json({ ok: true });
 }));
@@ -311,7 +332,8 @@ app.post('/api/classes/:id/points', wrap((req, res) => {
   const b = db.prepare('SELECT * FROM behaviors WHERE id = ? AND class_id = ?').get(req.body.behaviorId, cls.id) || fail(404, 'Behavior not found');
   const ids = (Array.isArray(req.body.studentIds) ? req.body.studentIds : []).map(Number);
   if (!ids.length) fail(400, 'Pick at least one student');
-  for (const sid of ids) { studentInClass(cls, sid); awardPoints(cls.id, sid, b.name, b.icon, b.points); }
+  ids.forEach(sid => studentInClass(cls, sid)); // check everyone first: a rejected request awards nothing
+  for (const sid of ids) awardPoints(cls.id, sid, b.name, b.icon, b.points);
   res.json({ ok: true, behavior: b, count: ids.length });
 }));
 
@@ -574,6 +596,7 @@ app.get('/api/assignments/:aid/attempts', wrap((req, res) => {
 // ---------- bug hunt (teacher) ----------
 const pyBugHunt = req => {
   const r = assignmentFor(req, req.params.aid, { teacherOnly: true });
+  if (PILOT) fail(403, 'Bug hunt is off on this server: it would run Python without isolation');
   if (r.a.mode !== 'python') fail(400, 'Bug hunts are for Python projects');
   return r;
 };
