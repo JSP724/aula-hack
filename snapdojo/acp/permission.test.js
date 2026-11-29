@@ -112,9 +112,17 @@ test('ACP reads the classroom and updates hints only with permission on an activ
     const permission = await until(m => m.method === 'session/request_permission');
     assert.equal(permission.params.sessionId, sessionId);
     assert.equal(await level(), 2);
-    if (cancelled) send({ method: 'session/cancel', params: { sessionId } });
+    if (cancelled) {
+      send({ method: 'session/cancel', params: { sessionId } });
+      const response = await Promise.race([
+        reply(id),
+        once(AbortSignal.timeout(1500), 'abort').then(() => assert.fail('ACP waited for a permission reply after cancellation')),
+      ]);
+      assert.equal(response.result.stopReason, 'cancelled');
+    }
+    // A stale approval can arrive after the turn has already ended.
     send({ id: permission.id, result: { outcome: { outcome: 'selected', optionId } } });
-    assert.equal((await reply(id)).result.stopReason, cancelled ? 'cancelled' : 'end_turn');
+    if (!cancelled) assert.equal((await reply(id)).result.stopReason, 'end_turn');
     assert.equal(await level(), expected);
   }
 });

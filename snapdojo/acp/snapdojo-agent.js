@@ -38,7 +38,10 @@ let nextId = 1;
 const pending = new Map(); // our requests to the client (session/request_permission)
 function request(method, params) {
   const id = `agent-${nextId++}`;
-  return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); send({ id, method, params }); });
+  return new Promise((resolve, reject) => {
+    pending.set(id, { sessionId: params.sessionId, resolve, reject });
+    send({ id, method, params });
+  });
 }
 const update = (sessionId, u) => notify('session/update', { sessionId, update: u });
 
@@ -266,6 +269,7 @@ async function prompt(s, blocks) {
       s.messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(await runTool(s, call)) });
     }
   }
+  if (s.cancelled) return 'cancelled';
   say('\n\n(I stopped after too many steps. Ask me to continue if needed.)');
   return 'max_turn_requests';
 }
@@ -345,7 +349,17 @@ const handlers = {
   },
 };
 const notificationHandlers = {
-  'session/cancel': p => { const s = sessions.get(p.sessionId); if (s) { s.cancelled = true; s.abort?.abort(); } },
+  'session/cancel': ({ sessionId }) => {
+    const s = sessions.get(sessionId);
+    if (!s) return;
+    s.cancelled = true;
+    s.abort?.abort();
+    for (const [id, permission] of pending) {
+      if (permission.sessionId !== sessionId) continue;
+      pending.delete(id);
+      permission.resolve({ outcome: { outcome: 'cancelled' } });
+    }
+  },
 };
 
 const rl = readline.createInterface({ input: process.stdin });
