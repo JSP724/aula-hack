@@ -107,6 +107,7 @@ test('a later draft or delivery never moves what was reviewed', async () => {
   assert.equal(view.version.feedback, 'About A', 'A keeps its comment');
   assert.deepEqual((await mine(nora)).versions.map(v => v.feedback), ['About A', 'About B']);
   assert.equal(await points(), 3, 'points follow the best version, they do not add up');
+  assert.equal((await teacher('POST', `/api/submissions/${sid}/review`, { version_id: opened.id, stars: 1, feedback: 'About A' })).awarded, 0);
 
   // the class story keeps showing what was shared
   await send(nora, project('C'), false);
@@ -156,6 +157,8 @@ test('a version belongs to its own work, and drafts can still be commented', asy
 
   await teacher('POST', `/api/submissions/${polSid}/review`, { version_id: noraVersion, stars: 1 }, 404);
   await teacher('GET', `/api/submissions/${noraSid}?version=9`, undefined, 404);
+  // written about a draft, but turned in meanwhile: rejected instead of landing on the delivery
+  await teacher('POST', `/api/submissions/${noraSid}/review`, { draft: true, feedback: 'About the draft' }, 409);
   await pol('GET', `/api/submissions/${noraSid}?version=1`, undefined, 403);
 
   await teacher('POST', `/api/submissions/${polSid}/review`, { feedback: 'Keep going' });
@@ -187,12 +190,14 @@ test('a database from before versions keeps what had been turned in', async () =
       submission_id INTEGER REFERENCES submissions(id) ON DELETE SET NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()));
     INSERT INTO users (id, role, name, email, pass_hash, avatar) VALUES (1, 'teacher', 'T', 'old@example.test',
       '${salt}:${crypto.scryptSync('test-password', salt, 64).toString('hex')}', '1');
-    INSERT INTO users (id, role, name, login_code, avatar) VALUES (2, 'student', 'Nora', 'ABCDEF', '2'), (3, 'student', 'Pol', 'GHJKLM', '3');
+    INSERT INTO users (id, role, name, login_code, avatar) VALUES (2, 'student', 'Nora', 'ABCDEF', '2'), (3, 'student', 'Pol', 'GHJKLM', '3'),
+      (4, 'student', 'Mar', 'MNPQRS', '4');
     INSERT INTO classes (id, teacher_id, name) VALUES (1, 1, 'Old class');
-    INSERT INTO enrollments VALUES (1, 2), (1, 3);
+    INSERT INTO enrollments VALUES (1, 2), (1, 3), (1, 4);
     INSERT INTO assignments (id, class_id, title) VALUES (1, 1, 'Old project');
-    INSERT INTO submissions (id, assignment_id, student_id, xml, status, feedback, stars, submitted_at)
-      VALUES (1, 1, 2, '<old-turned-in/>', 'reviewed', 'Old comment', 2, 1000), (2, 1, 3, '<old-draft/>', 'draft', NULL, NULL, NULL);
+    INSERT INTO submissions (id, assignment_id, student_id, xml, status, feedback, stars, updated_at, submitted_at)
+      VALUES (1, 1, 2, '<old-turned-in/>', 'reviewed', 'Old comment', 2, 1000, 1000), (2, 1, 3, '<old-draft/>', 'draft', NULL, NULL, 1000, NULL),
+        (3, 1, 4, '<edited-after-turn-in/>', 'submitted', NULL, NULL, 2000, 1000);
     INSERT INTO posts (class_id, author_id, text, submission_id) VALUES (1, 1, 'Look', 1);
   `);
   old.close();
@@ -207,6 +212,8 @@ test('a database from before versions keeps what had been turned in', async () =
     assert.equal(view.version.feedback, 'Old comment');
     assert.equal(view.version.stars, 2);
     assert.ok(view.version.reviewed_at);
+    assert.equal(view.version.rebuilt, 0);
+    assert.equal((await teacher('GET', '/api/submissions/3')).version.rebuilt, 1, 'flagged: maybe not what was sent');
     assert.deepEqual((await teacher('GET', '/api/submissions/2')).versions, []);
     const post = (await teacher('GET', '/api/classes/1/posts')).posts[0];
     assert.equal((await teacher('GET', `/api/posts/${post.id}`)).xml, '<old-turned-in/>');

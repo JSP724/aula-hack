@@ -139,14 +139,17 @@ try {
       feedback       TEXT,
       submitted_at   INTEGER NOT NULL DEFAULT (unixepoch()),
       reviewed_at    INTEGER,
+      rebuilt        INTEGER NOT NULL DEFAULT 0,  -- migrated from work saved again after turn-in: may not be what was sent
       UNIQUE (submission_id, number)
     )`);
   if (!cols('posts').includes('version_id')) db.exec('ALTER TABLE posts ADD COLUMN version_id INTEGER REFERENCES versions(id) ON DELETE SET NULL');
-  // databases from before versions: what was turned in is only known as it is now, so that becomes version 1
+  // databases from before versions kept no copy of what was turned in, so the work as it is now becomes version 1.
+  // If it was saved again afterwards it is flagged, and its test score (which may be about other code) is left out.
   if (!hadVersions) db.exec(`
-    INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at)
-    SELECT id, 1, xml, thumbnail, tests_passed, tests_total, stars, feedback, COALESCE(submitted_at, updated_at),
-      CASE WHEN status = 'reviewed' THEN updated_at END
+    INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt)
+    SELECT id, 1, xml, thumbnail, CASE WHEN updated_at <= submitted_at THEN tests_passed END,
+      CASE WHEN updated_at <= submitted_at THEN tests_total END, stars, feedback, submitted_at,
+      CASE WHEN status = 'reviewed' THEN updated_at END, updated_at > submitted_at
     FROM submissions WHERE status != 'draft' AND submitted_at IS NOT NULL AND xml IS NOT NULL;
     UPDATE posts SET version_id = (SELECT v.id FROM versions v WHERE v.submission_id = posts.submission_id)`);
   db.exec('COMMIT');
