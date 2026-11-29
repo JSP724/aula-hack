@@ -444,7 +444,17 @@ app.get('/api/assignments/:aid/project', wrap((req, res) => {
 // ---------- turned-in versions ----------
 // Snap! stores a picture of the stage inside the project, so two saves of the same blocks can differ there
 const fingerprint = xml => crypto.createHash('sha256').update(String(xml || '').replace(/<(thumbnail|pentrails)>[\s\S]*?<\/\1>/g, '')).digest('hex');
-const versionsOf = sid => db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt
+// Which program a test score belongs to. Running a program changes its variable values, which Snap! saves inside the
+// project, so they are left out. shortcut: data typed by hand into a variable is left out too.
+const programHash = xml => {
+  let depth = 0; // values can nest more variables (inside blocks kept in a variable)
+  return fingerprint(String(xml || '').split(/(<variable [^>]*>|<\/variable>)/).filter(part => {
+    if (part === '</variable>') return --depth === 0;
+    if (part.startsWith('<variable ')) return part.endsWith('/>') ? depth === 0 : depth++ === 0;
+    return depth === 0;
+  }).join(''));
+};
+const versionsOf = sid =>db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt
   FROM versions WHERE submission_id = ? ORDER BY number`).all(sid);
 const latestVersion = sid => db.prepare('SELECT * FROM versions WHERE submission_id = ? ORDER BY number DESC LIMIT 1').get(sid);
 
@@ -482,7 +492,7 @@ app.put('/api/assignments/:aid/submission', wrap((req, res) => {
         .run(a.id, req.user.id, xml, thumb, status, deliver ? Math.floor(Date.now() / 1000) : null).lastInsertRowid;
     }
     if (deliver) {
-      const tested = existing && existing.tests_xml_hash === projectHash; // only a score of this very code travels with it
+      const tested = existing && existing.tests_xml_hash === programHash(xml); // only a score of this very program travels with it
       versionId = db.prepare('INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total) VALUES (?,?,?,?,?,?)')
         .run(sid, number, xml, thumb, tested ? existing.tests_passed : null, tested ? existing.tests_total : null).lastInsertRowid;
     }
@@ -494,7 +504,7 @@ app.put('/api/assignments/:aid/submission', wrap((req, res) => {
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   if (!repeated) liveSync.saved(a.id, req.user.id);
-  res.json({ ok: true, status, awarded, ...(submit ? { version: number, repeated } : { project_hash: projectHash }) });
+  res.json({ ok: true, status, awarded, ...(submit ? { version: number, repeated } : { project_hash: programHash(xml) }) });
 }));
 
 // check program outputs against the tests (expected outputs of private tests never leave the server)
@@ -515,12 +525,12 @@ app.post('/api/assignments/:aid/check', wrap((req, res) => {
     const full = judged.length === tests.length;
     // a full run is remembered on their submission (shown to the teacher)
     const work = full && db.prepare('SELECT id, xml FROM submissions WHERE assignment_id = ? AND student_id = ?').get(a.id, req.user.id);
-    const hash = work && fingerprint(work.xml);
+    const hash = work && programHash(work.xml);
     if (work && (projectHash === undefined || projectHash === hash)) {
       db.prepare('UPDATE submissions SET tests_passed = ?, tests_total = ?, tests_xml_hash = ? WHERE id = ?').run(passed, tests.length, hash, work.id);
       // turned in first, tested afterwards: the score also belongs to that delivery
       const v = latestVersion(work.id);
-      if (v && v.tests_total === null && fingerprint(v.xml) === hash)
+      if (v && v.tests_total === null && programHash(v.xml) === hash)
         db.prepare('UPDATE versions SET tests_passed = ?, tests_total = ? WHERE id = ?').run(passed, tests.length, v.id);
     }
     recordAttempt(a, req.user.id, judged, passed, full, req.body.code);

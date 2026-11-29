@@ -173,6 +173,23 @@ test('a score travels only with the code it was measured on', async () => {
   assert.deepEqual([v1.tests_passed, v1.tests_total], [2, 2], 'version 1 keeps its own score');
 });
 
+test('variable values changed by running the program do not lose its score', async () => {
+  const { nora, aid, send, mine } = await classroom(await startApp());
+  const withValues = (count, items, blocks = 'A') => project(`${blocks}<variables><variable name="count"><l>${count}</l></variable>`
+    + `<variable name="f"><context><variables><variable name="n"><l>${count}</l></variable></variables></context></variable>`
+    + `<variable name="items">${items}</variable><variable name="empty"/></variables>`);
+  const before = withValues(0, '<l>0</l>'), after = withValues(2, '<list id="9"><item><l>2</l></item></list>');
+  const saved = await send(nora, before, false);
+  await nora('POST', `/api/assignments/${aid}/check`, {
+    results: [{ id: 0, output: 'step' }, { id: 1, output: 'step\nstep' }], project_hash: saved.project_hash,
+  });
+  await send(nora, after, true);
+  await send(nora, withValues(2, '<l>0</l>', 'B'), true); // different blocks: no score travels
+  const [v1, v2] = (await mine(nora)).versions;
+  assert.equal(v1.tests_passed, 2);
+  assert.equal(v2.tests_total, null);
+});
+
 test('outputs from an older draft do not score the current delivery', async () => {
   const { nora, aid, send, mine } = await classroom(await startApp());
   const savedA = await send(nora, A, false);

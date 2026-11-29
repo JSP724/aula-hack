@@ -1248,18 +1248,18 @@ async function viewWork(aid) {
   $('#submit').onclick = () => save(true);
   // the server judges the outputs, so hidden expected outputs never reach the browser
   snap.setTests(a.tests, async (results, run) => {
-    if (content(snap.xml()) !== content(run.xml)) throw new Error('The project changed during the tests. Run them again.');
+    // compare the code, not the XML: running a program changes the variable values saved in it
+    if (snap.code() !== run.code) throw new Error('The project changed during the tests. Run them again.');
     const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: run.code, project_hash: run.hash })).results;
     if (testScore && r.length === a.test_count) testScore.textContent = `Last run · ${r.filter(test => test.pass).length}/${a.test_count} passed`;
     hintBox && hintBox.reload(); // a new run may unlock the next hint
     return r;
   }, false, async () => {
-    const xml = snap.xml();
     const code = snap.code();
-    const saved = await save(false, xml);
+    const saved = await save(false, snap.xml());
     if (!saved) throw new Error('Save the project before running tests.');
-    if (content(snap.xml()) !== content(xml)) throw new Error('The project changed while saving. Run the tests again.');
-    return { xml, code, hash: saved.project_hash };
+    if (snap.code() !== code) throw new Error('The project changed while saving. Run the tests again.');
+    return { code, hash: saved.project_hash };
   });
   if (hasTerminalTests) {
     const openTests = $('#open-tests');
