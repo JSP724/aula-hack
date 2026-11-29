@@ -83,6 +83,8 @@ DATA_DIR=/var/lib/aula-hack scripts/sqlite-backup.sh ~/copias/aula-$(date +%Y%m%
 
 `SESSION_SECRET` no está en la base: guárdalo aparte. Copiar solo `snapdojo.db` con `cp` mientras el servidor escribe puede perder cambios recientes; usa el script.
 
+Haz también una copia **antes de actualizar** la aplicación: una versión nueva puede cambiar el esquema al arrancar.
+
 ## Restaurar
 
 1. Detén el servidor (`Ctrl+C`). El script se niega a restaurar si la base sigue en uso.
