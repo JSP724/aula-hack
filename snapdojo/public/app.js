@@ -973,7 +973,7 @@ function studentHints(root, aid) {
     root.innerHTML = `<div class="hint-card">
       <h3>💡 Hints</h3>
       ${data.hints.map(h => `<div class="hint lvl${h.level}">
-        <div class="row"><span class="pill">${HINT_LEVELS[h.level][0]}</span><span class="small muted grow">${esc(h.concept)}</span>
+        <div class="row"><span class="pill">${HINT_LEVELS[h.level][0]}</span><span class="small muted grow">${h.level > 1 ? esc(h.concept) : ''}</span>
           <button class="ghost sm ${h.helpful === true ? 'on' : ''}" data-rate="${h.id}" data-v="1" title="This helped">👍</button>
           <button class="ghost sm ${h.helpful === false ? 'on' : ''}" data-rate="${h.id}" data-v="0" title="This didn't help">👎</button></div>
         <p>${esc(h.hint)}</p>${h.experiment ? `<p class="exp">🔬 <b>Try this:</b> ${esc(h.experiment)}</p>` : ''}</div>`).join('')}
