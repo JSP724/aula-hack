@@ -527,13 +527,14 @@
 
     // ---------------- tests ----------------
     // tests: [{id, input, expected?, public}] — `expected` is missing for private tests a student can't see.
-    // check(results) -> Promise<[{id, pass}]>, results: [{id, output, error}]
+    // check(results, snapshot) -> Promise<[{id, pass}]>, results: [{id, output, error}]
     // teacher: true shows every test in full.
     tests: [], testState: {}, testCheck: null, testTeacher: false, testsBusy: false,
 
-    setTests(tests, check, teacher) {
+    setTests(tests, check, teacher, beforeRun) {
       this.tests = Array.isArray(tests) ? tests : [];
       this.testCheck = check || null;
+      this.beforeTestRun = beforeRun || null;
       this.testTeacher = !!teacher;
       this.testState = {};
       const tab = this.root.querySelector('[data-tab=tests]');
@@ -575,13 +576,14 @@
       this.showTab('tests'); this.renderTests();
       const results = [];
       try {
+        const snapshot = this.beforeTestRun ? await this.beforeTestRun() : null;
         for (const t of list) {
           const r = await this.runOneTest(t.input);
           results.push({ id: t.id, output: r.output, error: r.error });
           this.testState[t.id] = { status: 'checking', output: r.output, error: r.error };
           this.renderTests();
         }
-        const verdicts = await (this.testCheck ? this.testCheck(results) : Promise.resolve(results.map(r => {
+        const verdicts = await (this.testCheck ? this.testCheck(results, snapshot) : Promise.resolve(results.map(r => {
           const t = this.tests.find(x => x.id === r.id);
           return { id: r.id, pass: !r.error && 'expected' in t && normOut(r.output) === normOut(t.expected) };
         })));

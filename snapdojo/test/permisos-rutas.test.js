@@ -1,6 +1,6 @@
 // AH-04: every class route against the wrong accounts, plus the confirmed defects.
 // Run from the repository root: node --test snapdojo/test/permisos-rutas.test.js
-// Tests marked `todo` describe confirmed defects: they fail without failing the run, until AH-07 fixes them.
+// The last tests cover the four defects fixed by AH-07 and the pilot rules.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -11,6 +11,7 @@ const path = require('node:path');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aula-permisos-'));
 let server, provider, base;
+const pilots = [];
 
 function client() {
   let cookie = '';
@@ -147,6 +148,7 @@ before(async () => {
 });
 after(() => {
   server?.kill();
+  pilots.forEach(p => p.kill());
   provider?.close();
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (_) {} // Windows may still hold the db
 });
@@ -215,30 +217,77 @@ test('the owners keep access, and students never receive private answers', async
   await snapshot(A); // every teacher view still answers 200
 });
 
-// ---------------------------------------------------------------- confirmed defects, for AH-07
-test('a removed student\'s session does not become someone else\'s', { todo: 'AH-07: user ids are reused and the session only stores the id' }, async () => {
+// ---------------------------------------------------------------- fixed by AH-07
+test('a removed student\'s session does not become someone else\'s', async () => {
   const { students: [gone] } = await ok(A.teacher, 'POST', `/api/classes/${A.c}/students`, { name: 'leaving' });
   const old = await studentLogin(gone.login_code);
   await ok(A.teacher, 'DELETE', `/api/classes/${A.c}/students/${gone.id}`);
-  await ok(B.teacher, 'POST', `/api/classes/${B.c}/students`, { name: 'arriving' });
+  const { students: [arrived] } = await ok(B.teacher, 'POST', `/api/classes/${B.c}/students`, { name: 'arriving' });
+  assert.equal(arrived.id, gone.id, 'the id really is reused');
   assert.equal((await ok(old, 'GET', '/api/me')).user, null);
 });
 
-test('resetting a login code closes the sessions opened with the old one', { todo: 'AH-07: sessions stay valid for 30 days' }, async () => {
+test('resetting a login code closes the sessions opened with the old one', async () => {
   const { students: [s] } = await ok(A.teacher, 'POST', `/api/classes/${A.c}/students`, { name: 'shared code' });
   const old = await studentLogin(s.login_code);
   await ok(A.teacher, 'PATCH', `/api/classes/${A.c}/students/${s.id}`, { resetCode: true });
   assert.equal((await old('GET', `/api/classes/${A.c}`)).status, 401);
+  const fresh = (await ok(A.teacher, 'GET', `/api/classes/${A.c}`)).students.find(x => x.id === s.id).login_code;
+  await ok(await studentLogin(fresh), 'GET', `/api/classes/${A.c}`);
 });
 
-test('a rejected points request awards nothing', { todo: 'AH-07: students listed before the foreign id still get the points' }, async () => {
+test('a rejected points request awards nothing', async () => {
   const before = (await ok(A.teacher, 'GET', `/api/classes/${A.c}/points`)).points.length;
   const r = await A.teacher('POST', `/api/classes/${A.c}/points`, { behaviorId: A.behavior, studentIds: [A.students[0].id, B.students[0].id] });
   assert.equal(r.status, 404);
   assert.equal((await ok(A.teacher, 'GET', `/api/classes/${A.c}/points`)).points.length, before);
 });
 
-test('a stranger cannot sign up as a teacher', { todo: 'AH-07: registration is open, and a teacher can run Python on the server' }, async () => {
-  const r = await client()('POST', '/api/auth/register', { name: 'Stranger', email: 'stranger@example.test', password: 'test-password' });
-  assert.equal(r.status, 403);
+// a second server with the pilot settings; the main one above behaves like the local demo
+async function pilot(env) {
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: '0', SNAPDOJO_HOST: '127.0.0.1', DATA_DIR: fs.mkdtempSync(path.join(tmp, 'pilot-')),
+      SNAP_DIR: path.join(tmp, 'snap'), JSLOGO_DIR: path.join(tmp, 'jslogo'), AULA_PILOT: '1', TEACHER_SIGNUP_CODE: '', ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  pilots.push(child);
+  let log = '';
+  const url = await new Promise((resolve, reject) => {
+    const read = d => { log += d; const m = /running at (http:\S+)/.exec(log); if (m) resolve(m[1]); };
+    child.stdout.on('data', read);
+    child.stderr.on('data', read);
+    child.on('exit', () => reject(new Error(`server did not start:\n${log}`)));
+  });
+  let cookie = '';
+  return async (method, route, body) => {
+    const res = await fetch(url + route, { method, headers: { 'content-type': 'application/json', cookie },
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    const set = res.headers.get('set-cookie');
+    if (set) cookie = set.split(';')[0];
+    return { status: res.status, body: await res.json(), cookie: set };
+  };
+}
+const teacherForm = { name: 'T', email: 'pilot@example.test', password: 'test-password' };
+
+test('a pilot without an invitation code accepts no new teachers', async () => {
+  const as = await pilot();
+  assert.equal((await as('GET', '/api/me')).body.signup, 'closed');
+  assert.equal((await as('POST', '/api/auth/register', teacherForm)).status, 403);
+  assert.equal((await as('POST', '/api/auth/register', { ...teacherForm, code: '' })).status, 403);
+});
+
+test('a pilot needs the invitation code, marks cookies Secure and keeps Bug Hunt off', async () => {
+  const as = await pilot({ TEACHER_SIGNUP_CODE: 'invite-123' });
+  assert.equal((await as('GET', '/api/me')).body.signup, 'code');
+  assert.equal((await as('POST', '/api/auth/register', teacherForm)).status, 403);
+  assert.equal((await as('POST', '/api/auth/register', { ...teacherForm, code: 'invite-12' })).status, 403);
+  const created = await as('POST', '/api/auth/register', { ...teacherForm, code: 'invite-123' });
+  assert.equal(created.status, 200);
+  assert.match(created.cookie, /; Secure/);
+
+  const c = (await as('POST', '/api/classes', { name: 'Pilot' })).body.id;
+  const py = (await as('POST', `/api/classes/${c}/assignments`, { title: 'Bugs', mode: 'python', tests: TESTS })).body.id;
+  for (const [method, route, body] of [['GET', 'bugs'], ['POST', 'bugs/check', { code: 'print(1)' }],
+    ['POST', 'bugs/propose', { solution: 'print(1)' }], ['PUT', 'bugs', { variants: [] }]])
+    assert.equal((await as(method, `/api/assignments/${py}/${route}`, body)).status, 403, `${method} ${route}`);
 });

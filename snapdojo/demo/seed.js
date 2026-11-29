@@ -25,7 +25,7 @@ async function main() {
     input: String(input), expected: Array(input).fill('step').join('\n'), public: input !== 0,
   }));
 
-  await post('/api/auth/register', { name: 'Demo Teacher', email, password });
+  await post('/api/auth/register', { name: 'Demo Teacher', email, password, code: process.env.TEACHER_SIGNUP_CODE });
   const { id: classId } = await post('/api/classes', { name: 'Programming Lab' });
   const { students } = await post(`/api/classes/${classId}/students`, { names: ['Nora', 'Pol'] });
   const { id } = await post(`/api/classes/${classId}/assignments`, {

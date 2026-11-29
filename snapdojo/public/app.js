@@ -44,7 +44,7 @@ async function api(method, url, body) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth')) { state.user = null; go('#/login'); }
-    throw new Error(data.error || `Request failed (${res.status})`);
+    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
   }
   return data;
 }
@@ -138,8 +138,8 @@ function mountSnap(container, mode = 'game') {
         code: () => (w.SnapTerminal && w.SnapTerminal.active && w.SnapTerminal.codeText()) || null,
         dirty: () => ide.unsavedChanges(),
         clean: () => ide.resetUnsavedChanges(),
-        // terminal mode: show the 🧪 Tests tab (check(results) -> [{id, pass}]; omit it to compare locally)
-        setTests(tests, check, teacher) { if (w.SnapTerminal && w.SnapTerminal.active && w.SnapDojoMode === 'terminal') w.SnapTerminal.setTests(tests, check, teacher); },
+        // Terminal mode: omit the check callback to compare locally.
+        setTests(tests, check, teacher, beforeRun) { if (w.SnapTerminal && w.SnapTerminal.active && w.SnapDojoMode === 'terminal') w.SnapTerminal.setTests(tests, check, teacher, beforeRun); },
         openTests() {
           w.SnapTerminal.showTab('tests');
           w.document.querySelector('#sd-term [data-act="runtests"]')?.focus();
@@ -315,6 +315,7 @@ function viewLogin(continueTo, initialTab) {
         <label for="register-name">Your name</label><input id="register-name" name="name" autocomplete="name" required>
         <label for="register-email">Email</label><input id="register-email" name="email" type="email" autocomplete="username" required>
         <label for="register-password">Password</label><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="6" required>
+        <div id="invite" class="hidden"><label for="register-code">Invitation code</label><input id="register-code" name="code" type="password" autocomplete="off"></div>
         <button class="auth-submit">Create teacher account</button>
       </form>
       <div class="error" role="alert"></div>
@@ -351,6 +352,14 @@ function viewLogin(continueTo, initialTab) {
   submit('register', d => api('POST', '/api/auth/register', d));
   selectTab(initialTab);
   $(`form[data-form="${initialTab}"] input`, root)?.focus();
+  // a pilot server asks for an invitation code, or accepts no new teachers at all
+  api('GET', '/api/me').then(({ signup }) => {
+    if (signup === 'code' && $('#invite')) { $('#invite').classList.remove('hidden'); $('#register-code').required = true; }
+    if (signup === 'closed') {
+      $('[data-tab="register"]', root)?.classList.add('hidden');
+      if (initialTab === 'register' && $('#invite')) selectTab('login');
+    }
+  }).catch(() => {});
 }
 
 // ---------------- home ----------------
@@ -1180,10 +1189,15 @@ async function viewWork(aid) {
   const a = data.assignment, c = data.class;
   let sub = data.submission;
   const hasTerminalTests = modeOf(a) === 'terminal' && a.test_count > 0;
-  const feedbackHTML = () => sub && (sub.feedback || sub.stars)
-    ? `<div class="feedback-card"><h3>Feedback from your teacher</h3>
-        ${sub.stars ? `<div class="stars-show" role="img" aria-label="${sub.stars} out of 3 stars">${'★'.repeat(sub.stars)}<span>${'★'.repeat(3 - sub.stars)}</span></div>` : ''}
-        <p class="desc">${esc(sub.feedback) || 'Great work!'}</p></div>` : '';
+  const feedbackCard = (f, title) => `<div class="feedback-card"><h3>${title}</h3>
+        ${f.stars ? `<div class="stars-show" role="img" aria-label="${f.stars} out of 3 stars">${'★'.repeat(f.stars)}<span>${'★'.repeat(3 - f.stars)}</span></div>` : ''}
+        <p class="desc">${esc(f.feedback) || 'Great work!'}</p></div>`;
+  // each comment stays with the version it was written about, newest first
+  const feedbackHTML = () => {
+    const reviewed = (sub?.versions || []).filter(v => v.reviewed_at).reverse();
+    if (reviewed.length) return reviewed.map(v => feedbackCard(v, `Feedback on version ${v.number}`)).join('');
+    return sub && (sub.feedback || sub.stars) ? feedbackCard(sub, 'Feedback from your teacher') : '';
+  };
   editorShell([{ label: c.name, href: `#/class/${c.id}/projects` }, { label: a.title }],
     `<span class="title">${esc(a.title)}</span>${modePill(a)}<span class="pill ${sub?.status || 'todo'}" id="status">${sub ? STATUS[sub.status] : 'To do'}</span>
      <span class="save-state" id="save-state" role="status"></span><div class="grow"></div>
@@ -1203,35 +1217,90 @@ async function viewWork(aid) {
 
   const [snap, project] = await Promise.all([startSnap(modeOf(a)), api('GET', `/api/assignments/${aid}/project`)]);
   snap.load(project.xml, a.title);
-  $('#save').disabled = $('#submit').disabled = false;
+  const saveButton = $('#save'), submitButton = $('#submit');
+  const statusPill = $('#status'), stateEl = $('#save-state');
+  saveButton.disabled = submitButton.disabled = false;
 
-  let saving = false;
-  const stateEl = $('#save-state');
-  async function save(submit = false) {
-    if (saving) return; saving = true;
-    stateEl.textContent = 'Saving…';
+  let writeQueue = Promise.resolve();
+  let pendingWrites = 0;
+  let pendingTurnIn;
+  let leaving = false;
+  const content = xml => xml.replace(/<(thumbnail|pentrails)>[\s\S]*?<\/\1>/g, '');
+  function saveError(error, submit) {
+    stateEl.textContent = submit ? '⚠️ Turn-in failed' : '⚠️ Not saved';
+    toast(error.message);
+  }
+  function save(submit = false, xml) {
+    if (submit && submitButton.disabled) return;
+    let body;
     try {
-      const r = await api('PUT', `/api/assignments/${aid}/submission`, { xml: snap.xml(), thumbnail: snap.thumbnail(), submit });
-      snap.clean();
+      // Capture the click now, even when another save is still in flight.
+      body = submit && pendingTurnIn ? pendingTurnIn : { xml: xml ?? snap.xml(), thumbnail: snap.thumbnail(), submit };
+      if (submit && !pendingTurnIn) {
+        // getRandomValues also works on the pilot's plain HTTP LAN address.
+        body.request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (error) {
+      saveError(error, submit);
+      return;
+    }
+    if (submit) {
+      pendingTurnIn = body;
+      submitButton.disabled = true;
+    }
+    pendingWrites++;
+    writeQueue = writeQueue.then(() => write(body));
+    return writeQueue;
+  }
+  async function write(body) {
+    const { submit } = body;
+    stateEl.textContent = submit ? 'Turning in…' : 'Saving…';
+    try {
+      const r = await api('PUT', `/api/assignments/${aid}/submission`, body);
+      if (submit) pendingTurnIn = undefined;
+      const sameProject = content(snap.xml()) === content(body.xml);
+      if (!r.repeated && sameProject) snap.clean();
       sub = { ...(sub || {}), status: r.status };
-      const st = $('#status'); if (st) { st.className = `pill ${r.status}`; st.textContent = STATUS[r.status]; }
+      statusPill.className = `pill ${r.status}`;
+      statusPill.textContent = STATUS[r.status];
       stateEl.textContent = `Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
       if (submit) {
-        $('#submit').textContent = '📬 Turn in again';
-        if (r.awarded) burst('📬', r.awarded, 'Project turned in!'); else { chime(true); toast('Turned in! Your teacher will take a look 👀'); }
+        submitButton.textContent = '📬 Turn in again';
+        stateEl.textContent = `Turned in as version ${r.version}`;
+        if (r.repeated) toast(`Version ${r.version} is already turned in.`);
+        else if (r.awarded) burst('📬', r.awarded, 'Project turned in!'); else { chime(true); toast('Turned in! Your teacher will take a look 👀'); }
+        // A newer edit belongs to the draft, even when the older delivery was retried.
+        if (!sameProject && !leaving) save(false);
       }
-    } catch (e) { stateEl.textContent = '⚠️ Not saved'; toast(e.message); }
-    finally { saving = false; }
+      return r;
+    } catch (error) {
+      if (submit) {
+        // a 4xx means nothing was delivered: send the project as it is at the next click, not this rejected copy
+        if (error.status >= 400 && error.status < 500) pendingTurnIn = undefined;
+        submitButton.textContent = pendingTurnIn ? '↻ Retry turn-in' : sub && sub.status !== 'draft' ? '📬 Turn in again' : '📬 Turn in';
+      }
+      saveError(error, submit);
+    } finally {
+      pendingWrites--;
+      if (submit && !leaving) submitButton.disabled = false;
+    }
   }
-  $('#save').onclick = () => save(false);
-  $('#submit').onclick = () => save(true);
+  saveButton.onclick = () => save(false);
+  submitButton.onclick = () => save(true);
   // the server judges the outputs, so hidden expected outputs never reach the browser
-  snap.setTests(a.tests, async results => {
-    if (!sub || snap.dirty()) await save(false); // results are stored on the submission
-    const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: snap.code ? snap.code() : null })).results;
+  snap.setTests(a.tests, async (results, run) => {
+    // compare the code, not the XML: running a program changes the variable values saved in it
+    if (snap.code() !== run.code) throw new Error('The project changed during the tests. Run them again.');
+    const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: run.code, project_hash: run.hash, tests_rev: a.tests_rev })).results;
     if (testScore && r.length === a.test_count) testScore.textContent = `Last run · ${r.filter(test => test.pass).length}/${a.test_count} passed`;
     hintBox && hintBox.reload(); // a new run may unlock the next hint
     return r;
+  }, false, async () => {
+    const code = snap.code();
+    const saved = await save(false, snap.xml());
+    if (!saved) throw new Error('Save the project before running tests.');
+    if (snap.code() !== code) throw new Error('The project changed while saving. Run the tests again.');
+    return { code, hash: saved.project_hash };
   });
   if (hasTerminalTests) {
     const openTests = $('#open-tests');
@@ -1242,17 +1311,29 @@ async function viewWork(aid) {
     };
   }
   const hintBox = a.test_count ? studentHints($('#hints'), aid) : null;
-  const autosave = setInterval(() => { if (snap.dirty()) save(false); }, 45000);
+  const autosave = setInterval(() => { if (!pendingWrites && snap.dirty()) save(false); }, 45000);
   // the teacher can ask for the latest version (🔄 Sync in their review screen): save now, even without changes
   let syncing = false;
   const syncPoll = setInterval(async () => {
     if (syncing) return;
     syncing = true;
-    try { const r = await api('GET', `/api/assignments/${aid}/sync`); if (r.save_request) { await save(false); toast('👀 Your teacher is looking at your project'); } }
+    try {
+      const r = await api('GET', `/api/assignments/${aid}/sync`);
+      if (!leaving && r.save_request && await save(false)) toast('👀 Your teacher is looking at your project');
+    }
     catch (_) {} finally { syncing = false; }
   }, 3000);
   const unguard = guardUnload(snap);
-  cleanup = async () => { clearInterval(autosave); clearInterval(syncPoll); unguard(); if (snap.dirty()) await save(false); snap.stop(); };
+  cleanup = async () => {
+    leaving = true;
+    saveButton.disabled = submitButton.disabled = true;
+    clearInterval(autosave);
+    clearInterval(syncPoll);
+    unguard();
+    await writeQueue;
+    if (snap.dirty()) await save(false);
+    snap.stop();
+  };
 }
 
 // teacher editing the starter project
@@ -1284,20 +1365,28 @@ async function viewStarter(aid) {
 async function viewReview(sid) {
   const data = await api('GET', `/api/submissions/${sid}`);
   const s = data.submission, a = data.assignment, c = data.class, st = data.student;
+  const versions = data.versions;
+  let shown = data.version; // the turned-in copy on screen; null = the current draft
   const list = (await api('GET', `/api/assignments/${a.id}`)).submissions.filter(x => x.id);
   const idx = list.findIndex(x => x.id === s.id);
   const prev = list[idx - 1], next = list[idx + 1];
-  let stars = s.stars || 0;
+  // what the form shows: the version's own review; a draft only has one while nothing has been turned in
+  const reviewOf = () => shown || (versions.length ? {} : s);
+  let stars = reviewOf().stars || 0;
   editorShell([{ label: c.name, href: `#/class/${c.id}/projects` }, { label: a.title, href: `#/assignment/${a.id}` }, { label: st.name }],
     `${avatar(st.avatar, 32)}<span class="title">${esc(st.name)}</span><span class="pill ${s.status}">${STATUS[s.status]}</span>
-     <span class="save-state" id="save-state">${s.submitted_at ? `Turned in ${ago(s.submitted_at)}` : `Last saved ${ago(s.updated_at)}`}</span><div class="grow"></div>
+     <select id="version" aria-label="Version on screen" style="width:auto;margin:0">
+       ${versions.map(v => `<option value="${v.number}" ${shown?.number === v.number ? 'selected' : ''}>Version ${v.number}${v.reviewed_at ? ' · reviewed' : ''}${v.rebuilt ? ' · saved again after turn-in' : ''}</option>`).join('')}
+       <option value="draft" ${shown ? '' : 'selected'}>Current draft (not turned in)</option></select>
+     <span class="save-state" id="save-state" role="status"></span><div class="grow"></div>
      <button class="ghost sm" id="sync" title="Ask ${esc(st.name)}'s open project to save now, then load the latest version">🔄 Sync</button>
      <button class="ghost sm" id="prev" ${prev ? '' : 'disabled'}>← ${prev ? esc(prev.name) : 'Prev'}</button>
      <button class="ghost sm" id="next" ${next ? '' : 'disabled'}>${next ? esc(next.name) : 'Next'} →</button>
      <button class="ghost sm" id="toggle" aria-controls="side" aria-expanded="true">💬 Feedback</button>`,
     `<h3>Feedback for ${esc(st.name)}</h3>
      <p id="stars-label" class="small muted">Stars (each star adds a point)</p><div class="stars" role="group" aria-labelledby="stars-label">${[1, 2, 3].map(n => `<button type="button" data-star="${n}" aria-label="${n} ${n === 1 ? 'star' : 'stars'}">★</button>`).join('')}</div>
-     <label for="feedback">Comment</label><textarea id="feedback" rows="6" placeholder="What went well? What could they try next?">${esc(s.feedback)}</textarea>
+     <label for="feedback">Comment</label><textarea id="feedback" rows="6" placeholder="What went well? What could they try next?">${esc(reviewOf().feedback)}</textarea>
+     <p class="small muted" id="target" role="status"></p>
      <label style="display:flex;gap:8px;align-items:center;font-weight:700"><input type="checkbox" id="share" style="width:auto"> Share to the class story</label>
      <div class="error"></div>
      <button class="good" id="send" style="width:100%;justify-content:center;margin-top:12px">Send feedback</button>
@@ -1309,35 +1398,56 @@ async function viewReview(sid) {
   });
   $$('[data-star]').forEach(b => b.onclick = () => { stars = stars === Number(b.dataset.star) ? 0 : Number(b.dataset.star); paintStars(); });
   paintStars();
+  // the draft can only be commented while nothing has been turned in
+  const describe = () => {
+    $('#send').disabled = !shown && versions.length > 0;
+    $('#target').textContent = shown ? `This feedback goes with version ${shown.number}.`
+      : versions.length ? 'This is the draft. Pick a turned-in version to send feedback.' : 'Nothing turned in yet: this comments on the draft.';
+    $('#save-state').textContent = shown
+      ? `Turned in ${ago(shown.submitted_at)}${shown.tests_total ? ` · ${shown.tests_passed}/${shown.tests_total} tests` : ''}`
+      : `Draft saved ${ago(s.updated_at)}`;
+  };
+  describe();
   if (prev) $('#prev').onclick = () => go(`#/review/${prev.id}`);
   if (next) $('#next').onclick = () => go(`#/review/${next.id}`);
   $('#send').onclick = async () => {
     const reviewHash = location.hash;
     try {
-      await api('POST', `/api/submissions/${sid}/review`, { stars, feedback: $('#feedback').value, share: $('#share').checked });
-      if (stars - (s.stars || 0) > 0) burst('🏅', stars - (s.stars || 0), `Feedback sent to ${st.name}`); else toast('Feedback sent ✅');
-      s.stars = stars;
+      const r = await api('POST', `/api/submissions/${sid}/review`, { version_id: shown?.id, draft: !shown, stars, feedback: $('#feedback').value, share: $('#share').checked });
+      if (r.awarded > 0) burst('🏅', r.awarded, `Feedback sent to ${st.name}`); else toast('Feedback sent ✅');
       if (location.hash === reviewHash) go(next ? `#/review/${next.id}` : `#/assignment/${a.id}`);
     } catch (e) { formError($('#side'), e.message); }
   };
   const snap = await startSnap(modeOf(a));
-  snap.load(s.xml, `${st.name} – ${a.title}`);
-  snap.setTests(a.tests, null, true);
+  const show = () => {
+    snap.load((shown || s).xml, `${st.name} – ${a.title}`);
+    snap.setTests(a.tests, null, true);
+  };
+  show();
   cleanup = () => snap.stop();
+
+  // choosing a version swaps the program and the feedback form together
+  const choose = async value => {
+    shown = value === 'draft' ? null : (await api('GET', `/api/submissions/${sid}?version=${value}`)).version;
+    $('#version').value = value;
+    stars = reviewOf().stars || 0;
+    paintStars();
+    $('#feedback').value = reviewOf().feedback || '';
+    describe();
+    show();
+  };
+  $('#version').onchange = e => choose(e.target.value).catch(err => toast(err.message));
 
   const syncBtn = $('#sync');
   syncBtn.onclick = async () => {
     syncBtn.disabled = true; syncBtn.textContent = `⏳ Asking ${st.name} to save…`;
     try {
       const r = await api('POST', `/api/submissions/${sid}/sync`);
-      const changed = r.submission.xml !== s.xml;
       Object.assign(s, r.submission);
-      if (changed) { snap.load(s.xml, `${st.name} – ${a.title}`); snap.setTests(a.tests, null, true); }
-      const when = s.submitted_at && s.submitted_at >= s.updated_at ? `Turned in ${ago(s.submitted_at)}` : `Last saved ${ago(s.updated_at)}`;
-      $('#save-state').textContent = r.synced ? `🔄 Synced just now` : when;
-      toast(r.synced ? (changed ? `🔄 Loaded ${st.name}'s latest version` : `🔄 Up to date: ${st.name} has no new changes`)
-        : r.online ? `${st.name}'s project didn't answer. Showing the last save (${ago(s.updated_at)}).`
-        : `${st.name} doesn't have the project open. Showing the last save (${ago(s.updated_at)}).`, 3500);
+      await choose('draft'); // what was just fetched is the draft, never a turned-in version
+      toast(r.synced ? `🔄 Showing ${st.name}'s current draft`
+        : r.online ? `${st.name}'s project didn't answer. Showing the last saved draft (${ago(s.updated_at)}).`
+        : `${st.name} doesn't have the project open. Showing the last saved draft (${ago(s.updated_at)}).`, 3500);
     } catch (e) { toast(e.message); }
     finally { syncBtn.disabled = false; syncBtn.textContent = '🔄 Sync'; }
   };

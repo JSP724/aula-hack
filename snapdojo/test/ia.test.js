@@ -226,6 +226,37 @@ test('an unreachable provider is a 502, not a server error', async () => {
   assert.equal((await teacher('POST', `/api/assignments/${aid}/pulse/analyze`)).status, 502);
 });
 
+test('invalid field types and nested values are rejected before they reach the classroom', async () => {
+  const { teacher, nora, pol, aid } = await classroom(await withProvider());
+  await run(nora, aid, OFF_BY_ONE);
+  await run(pol, aid, OFF_BY_ONE);
+  const pulse = `/api/assignments/${aid}/pulse`;
+
+  reply = (name, user) => name === 'hint' ? content({ ...HINT, hint: { text: HINT.hint } }) : wellBehaved(name, user);
+  assert.equal((await askHint(nora, aid)).status, 502);
+  assert.deepEqual((await nora('GET', `/api/assignments/${aid}/hints`)).body.hints, []);
+
+  reply = (name, user) => name === 'diagnosis' ? content({ ...DIAGNOSIS, confidence: 'certain' }) : wellBehaved(name, user);
+  assert.equal((await teacher('POST', `${pulse}/analyze`)).status, 502);
+
+  for (const groups of [{}, [null], [{ title: 'Missing required fields' }]]) {
+    reply = (name, user) => name === 'class_pulse' ? content({ observations: [], groups }) : wellBehaved(name, user);
+    assert.equal((await teacher('POST', `${pulse}/analyze`)).status, 502);
+    assert.equal((await teacher('GET', pulse)).body.insight, null);
+  }
+
+  assert.equal((await run(nora, aid, OFF_BY_ONE)).status, 200);
+  assert.equal((await nora('PUT', `/api/assignments/${aid}/submission`, { xml: '<p/>', submit: true })).body.status, 'submitted');
+  assert.equal((await teacher('GET', `/api/assignments/${aid}/attempts`)).status, 200);
+
+  reply = wellBehaved;
+  assert.equal((await askHint(nora, aid)).status, 200);
+  const recovered = await teacher('POST', `${pulse}/analyze`);
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body.insight.groups.length, 1);
+  assert.deepEqual(recovered.body.insight.groups[0].students.toSorted(), [nora.id, pol.id].toSorted());
+});
+
 test('the pulse groups the shared loop mistake and the teacher decides', async () => {
   const app = await withProvider();
   const { teacher, nora, pol, aid } = await classroom(app);
@@ -270,4 +301,50 @@ test('without a key, tests, history, turning in and review still work', async ()
   assert.equal((await nora('PUT', `/api/assignments/${aid}/submission`, { xml: '<p/>', submit: true })).body.status, 'submitted');
   const sid = (await teacher('GET', `/api/assignments/${aid}`)).body.submissions.find(s => s.id).id;
   assert.equal((await teacher('POST', `/api/submissions/${sid}/review`, { stars: 2, feedback: 'Look at the count.' })).status, 200);
+});
+
+test('editing the tests makes current progress wait for a new run', async () => {
+  const app = await withProvider();
+  const { teacher, nora, pol, aid } = await classroom(app);
+  const solving = ['step', 'step\nstep\nstep', 'HIDDEN-ANSWER-42'];
+  const current = async () => (await nora('GET', `/api/assignments/${aid}`)).body;
+  const pulseOf = async () => (await teacher('GET', `/api/assignments/${aid}/pulse`)).body;
+  const statusOf = async s => (await pulseOf()).students.find(x => x.id === s.id).status;
+
+  await run(nora, aid, OFF_BY_ONE, solving);
+  await nora('PUT', `/api/assignments/${aid}/submission`, { xml: `<project>${OFF_BY_ONE}</project>`, submit: true });
+  await run(pol, aid, OFF_BY_ONE);
+  await askHint(pol, aid);
+  assert.equal((await teacher('POST', `/api/assignments/${aid}/pulse/analyze`)).status, 200);
+  const stale = (await current()).assignment.tests_rev;
+
+  // title, instructions and visibility leave the results alone
+  await teacher('PUT', `/api/assignments/${aid}`, { title: 'Renamed', description: 'New words', tests: TESTS.map(t => ({ ...t, public: true })) });
+  assert.equal((await current()).submission.tests_passed, 3);
+  assert.equal(await statusOf(nora), 'solved');
+
+  // same number of cases, other order
+  await teacher('PUT', `/api/assignments/${aid}`, { tests: [TESTS[1], TESTS[0], TESTS[2]] });
+  const after = await current();
+  assert.equal(after.submission.tests_passed, null);
+  assert.equal(after.submission.versions[0].tests_passed, 3, 'the delivery keeps its score');
+  assert.equal(await statusOf(nora), 'not_started');
+  assert.deepEqual((await pulseOf()).tests.map(t => t.tried), [0, 0, 0]);
+  assert.equal((await pulseOf()).insight, null);
+  assert.equal((await pol('GET', `/api/assignments/${aid}/hints`)).body.status.available, false);
+  const history = (await teacher('GET', `/api/assignments/${aid}/attempts`)).body;
+  assert.deepEqual([history.attempts.length, history.earlier_attempts.length], [0, 2]);
+
+  // a tab opened before the edit is turned away; running the current tests counts again
+  const send = tests_rev => nora('POST', `/api/assignments/${aid}/check`, { tests_rev, code: OFF_BY_ONE,
+    results: [solving[1], solving[0], solving[2]].map((output, id) => ({ id, output })) });
+  assert.equal((await send(stale)).status, 409);
+  assert.equal((await current()).submission.tests_passed, null);
+  assert.equal((await send(after.assignment.tests_rev)).status, 200);
+  assert.equal((await current()).submission.tests_passed, 3);
+  assert.equal(await statusOf(nora), 'solved');
+
+  // the next hint after the edit does not jump a level
+  await run(pol, aid, OFF_BY_ONE + ' ');
+  assert.equal((await pol('GET', `/api/assignments/${aid}/hints`)).body.status.level, 1);
 });

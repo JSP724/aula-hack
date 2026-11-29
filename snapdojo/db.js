@@ -120,4 +120,49 @@ CREATE TABLE IF NOT EXISTS attempts (
 CREATE INDEX IF NOT EXISTS idx_attempts_assignment ON attempts(assignment_id, student_id, created_at);
 `);
 
+// tests_rev counts changes to the inputs or expected outputs: a run, and the score from it, belongs to one revision
+if (!cols('assignments').includes('tests_rev')) db.exec('ALTER TABLE assignments ADD COLUMN tests_rev INTEGER NOT NULL DEFAULT 0');
+if (!cols('attempts').includes('tests_rev')) db.exec('ALTER TABLE attempts ADD COLUMN tests_rev INTEGER NOT NULL DEFAULT 0');
+
+// submissions holds the student's editable draft. Every turn-in is copied to versions and never changes afterwards
+// (only the teacher's review of that copy is added).
+if (!cols('submissions').includes('tests_xml_hash')) db.exec('ALTER TABLE submissions ADD COLUMN tests_xml_hash TEXT'); // code the score belongs to
+const hadVersions = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'versions'").get();
+db.exec('BEGIN');
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS versions (
+      id             INTEGER PRIMARY KEY,
+      submission_id  INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+      number         INTEGER NOT NULL,
+      xml            TEXT NOT NULL,
+      thumbnail      TEXT,
+      tests_passed   INTEGER,
+      tests_total    INTEGER,
+      stars          INTEGER,
+      feedback       TEXT,
+      submitted_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+      reviewed_at    INTEGER,
+      rebuilt        INTEGER NOT NULL DEFAULT 0,  -- migrated from work saved again after turn-in: may not be what was sent
+      UNIQUE (submission_id, number)
+    )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS turn_in_requests (
+    submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    version_id INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+    PRIMARY KEY (submission_id, request_id)
+  )`);
+  if (!cols('posts').includes('version_id')) db.exec('ALTER TABLE posts ADD COLUMN version_id INTEGER REFERENCES versions(id) ON DELETE SET NULL');
+  // databases from before versions kept no copy of what was turned in, so the work as it is now becomes version 1.
+  // If it was saved again afterwards it is flagged, and its test score (which may be about other code) is left out.
+  if (!hadVersions) db.exec(`
+    INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt)
+    SELECT id, 1, xml, thumbnail, CASE WHEN updated_at <= submitted_at THEN tests_passed END,
+      CASE WHEN updated_at <= submitted_at THEN tests_total END, stars, feedback, submitted_at,
+      CASE WHEN status = 'reviewed' THEN updated_at END, updated_at > submitted_at
+    FROM submissions WHERE status != 'draft' AND submitted_at IS NOT NULL AND xml IS NOT NULL;
+    UPDATE posts SET version_id = (SELECT v.id FROM versions v WHERE v.submission_id = posts.submission_id)`);
+  db.exec('COMMIT');
+} catch (e) { db.exec('ROLLBACK'); throw e; }
+
 module.exports = db;

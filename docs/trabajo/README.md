@@ -26,6 +26,7 @@ Las dependencias indican qué fichas deben estar marcadas como hechas en `main`.
 | [AH-11 · Chat docente y alumno](AH-11.md) | Cloud | AH-10 |
 | [AH-12 · Tutor contextual](AH-12.md) | Cloud | AH-10 y AH-11 |
 | [AH-13 · Validación del agente ACP](AH-13.md) | Codex local o colaborador | Herramientas de IDE disponibles. Independiente de la demo web. |
+| [AH-14 · Validar la estructura de respuestas de IA](AH-14.md) | Codex local | AH-02 |
 
 **Cierre de la demo.** AH-08 verifica juntas las tres primeras tareas. **Cierre del piloto.** AH-09 verifica acceso, entregas y recuperación de datos en el entorno acordado. AH-10 a AH-12 recuperan funciones del diseño original. AH-13 comprueba la integración opcional con el IDE.
 
@@ -40,3 +41,15 @@ Las dependencias indican qué fichas deben estar marcadas como hechas en `main`.
 | Hecha | La ficha actualizada y su evidencia están en `main`. |
 
 El [procedimiento de trabajo](../../AGENTS.md) indica cómo reservar, ceder y cerrar tareas. Cada ficha conserva el historial y la evidencia de su área.
+
+## Correcciones de la revisión del 29/11/2026
+
+| Prioridad | Tarea | Responsable inicial | Orden de trabajo |
+| --- | --- | --- | --- |
+| Alta | [AH-06 · Entregas versionadas](AH-06.md) | Codex local | Revisar e incorporar el ajuste de reintentos de la [PR #12](https://github.com/JSP724/aula-hack/pull/12) a la [PR #7](https://github.com/JSP724/aula-hack/pull/7). |
+| Alta | [AH-07 · Acceso del piloto](AH-07.md) | Cloud | Continuar la [PR #9](https://github.com/JSP724/aula-hack/pull/9) después de las PR #6 y #7. |
+| Alta | [AH-15 · Conservar el clic de entrega durante un guardado](https://github.com/JSP724/aula-hack/pull/11) | Codex local | Lista para revisión sobre AH-06. La combinación con AH-07 pasó las pruebas. Actualizar la base al integrar AH-06. |
+| Alta | [AH-16 · Asociar la puntuación a las pruebas vigentes](AH-16.md) | Cloud | Integrar después de AH-07 por el cambio compartido en `server.js`. Coordinar `insights.js` con [AH-14](https://github.com/JSP724/aula-hack/pull/10). |
+| Media | [AH-17 · Proteger el trabajo al cambiar de modo](AH-17.md) | Cloud | Integrar después de AH-15 y AH-16 para mantener separados los cambios en `app.js` y `server.js`. |
+
+Los tres fallos nuevos se verificaron con datos ficticios en [`main` (`1bf6e75`)](https://github.com/JSP724/aula-hack/commit/1bf6e753742d253d5dc694b094e3a27e135ce045), [la rama del piloto (`fd0c5ec`)](https://github.com/JSP724/aula-hack/commit/fd0c5ecbec0951385e553326a877a3379fb18543) y [la revisión de AH-06 (`ce33d44`)](https://github.com/JSP724/aula-hack/commit/ce33d44bd1514c66893699792dce8ebafc7c459e).
