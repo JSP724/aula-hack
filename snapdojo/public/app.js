@@ -350,6 +350,7 @@ function viewLogin(continueTo, initialTab) {
   submit('login', d => api('POST', '/api/auth/login', d));
   submit('register', d => api('POST', '/api/auth/register', d));
   selectTab(initialTab);
+  $(`form[data-form="${initialTab}"] input`, root)?.focus();
 }
 
 // ---------------- home ----------------
@@ -624,7 +625,7 @@ function assignmentModal(classId, a) {
         <select name="hint_level">${[0, 1, 2, 3].map(l => `<option value="${l}" ${(a ? a.hint_level ?? 2 : 2) === l ? 'selected' : ''}>${HINT_LEVELS[l][0]}: ${HINT_LEVELS[l][1]}</option>`).join('')}</select>
       </div>
       ${editing ? '' : `<label>Starter project</label>
-        <select name="starter"><option value="blank">Blank project</option><option value="build">Build a starter next</option><option value="file">Import a file (Snap! .xml, .logo/.txt for Logo, .py for Python)</option></select>
+        <select name="starter"><option value="build">Build a starter next (students read and fix it)</option><option value="file">Import a file (Snap! .xml, .logo/.txt for Logo, .py for Python)</option><option value="blank">Blank project (students start from nothing)</option></select>
         <input name="file" type="file" accept=".xml,text/xml,.logo,.lgo,.txt,text/plain,.py,text/x-python" class="hidden" style="margin-top:8px">`}
       <div class="error"></div><div class="row end"><button>${editing ? 'Save' : 'Create project'}</button></div>
     </form>`, (m, close) => {
@@ -1092,7 +1093,7 @@ async function viewPulse(aid) {
             ${g.helpers.length ? `<div class="people helpers"><span class="small"><b>🤝 Had this too and solved it:</b></span>${people(g.helpers)}</div>` : ''}
             ${g.example ? `<details><summary>Anonymous example to discuss</summary><pre class="pulse-code">${esc(g.example)}</pre></details>` : ''}
             <div class="pulse-lists">
-              <div><b>💬 Questions to ask</b><ul>${g.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul></div>
+              <div><b>💬 Questions to ask</b><ul>${g.questions.map(q => `<li>${named(q)}</li>`).join('')}</ul></div>
               <div><b>🗓️ Options for next lesson</b><ul>${g.options.map(o => `<li>${named(o)}</li>`).join('')}</ul></div>
             </div>
             <footer class="row"><span class="small muted grow">Does this match what you see in class?</span>
