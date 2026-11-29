@@ -140,6 +140,10 @@ function mountSnap(container, mode = 'game') {
         clean: () => ide.resetUnsavedChanges(),
         // terminal mode: show the 🧪 Tests tab (check(results) -> [{id, pass}]; omit it to compare locally)
         setTests(tests, check, teacher) { if (w.SnapTerminal && w.SnapTerminal.active && w.SnapDojoMode === 'terminal') w.SnapTerminal.setTests(tests, check, teacher); },
+        openTests() {
+          w.SnapTerminal.showTab('tests');
+          w.document.querySelector('#sd-term [data-act="runtests"]')?.focus();
+        },
         stop: () => { try { ide.stop(); } catch (_) {} },
         focus: () => frame.focus(),
       });
@@ -254,30 +258,35 @@ function go(hash) { if (location.hash === hash) route(); else location.hash = ha
 
 async function route() {
   if (cleanup) { const c = cleanup; cleanup = null; try { await c(); } catch (_) {} }
-  const parts = (location.hash.replace(/^#\/?/, '') || '').split('/').filter(Boolean);
-  if (!state.user && parts[0] !== 'login') return go('#/login');
+  const hash = location.hash;
+  const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (!state.user) {
+    const staffView = ['assignment', 'starter', 'review', 'pulse', 'bugs'].includes(parts[0]);
+    return viewLogin(parts[0] && parts[0] !== 'login' ? hash : '#/', staffView ? 'login' : 'student');
+  }
   try {
     switch (parts[0]) {
-      case 'login': return state.user ? go('#/') : viewLogin();
-      case undefined: return viewHome();
-      case 'class': return viewClass(Number(parts[1]), parts[2]);
-      case 'assignment': return viewAssignment(Number(parts[1]));
-      case 'work': return viewWork(Number(parts[1]));
-      case 'starter': return viewStarter(Number(parts[1]));
-      case 'review': return viewReview(Number(parts[1]));
-      case 'pulse': return viewPulse(Number(parts[1]));
-      case 'bugs': return viewBugs(Number(parts[1]));
-      case 'shared': return viewShared(Number(parts[1]));
+      case 'login': return go('#/');
+      case undefined: return await viewHome();
+      case 'class': return await viewClass(Number(parts[1]), parts[2]);
+      case 'assignment': return await viewAssignment(Number(parts[1]));
+      case 'work': return await viewWork(Number(parts[1]));
+      case 'starter': return await viewStarter(Number(parts[1]));
+      case 'review': return await viewReview(Number(parts[1]));
+      case 'pulse': return await viewPulse(Number(parts[1]));
+      case 'bugs': return await viewBugs(Number(parts[1]));
+      case 'shared': return await viewShared(Number(parts[1]));
       default: return go('#/');
     }
   } catch (e) {
+    if (!state.user || location.hash !== hash) return;
     page([], `<div class="empty"><div class="big">😵</div><h2>Something went wrong</h2><p>${esc(e.message)}</p><a class="btn" href="#/">Go home</a></div>`);
   }
 }
 window.addEventListener('hashchange', route);
 
 // ---------------- login ----------------
-function viewLogin() {
+function viewLogin(continueTo, initialTab) {
   $app.innerHTML = `<div class="auth-wrap"><main class="auth">
     <div class="auth-intro">
       <div class="logo"><span class="mark" aria-hidden="true">🧩</span>Aula Hack</div>
@@ -286,15 +295,15 @@ function viewLogin() {
     </div>
     <div class="card auth-card">
       <h2>Enter your classroom</h2>
-      <div class="tabs">
-        <button data-tab="student" class="on">I'm a student</button>
+      <div class="tabs" role="group" aria-label="Choose how to sign in">
+        <button data-tab="student">I'm a student</button>
         <button data-tab="login">Teacher login</button>
         <button data-tab="register">New teacher</button>
       </div>
       <form data-form="student">
         <label for="code">Your class code</label>
-        <input id="code" class="code-input" maxlength="6" autocomplete="off" placeholder="ABC123" required>
-        <p class="small muted">Use the six-character code from your teacher.</p>
+        <input id="code" class="code-input" minlength="6" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-help" placeholder="ABC123" required>
+        <p class="small muted" id="code-help">Use the six-character code from your teacher.</p>
         <button class="auth-submit">Join class</button>
       </form>
       <form data-form="login" class="hidden">
@@ -312,20 +321,36 @@ function viewLogin() {
     </div>
   </main></div>`;
   const root = $app;
-  $$('.tabs button', root).forEach(b => b.onclick = () => {
-    $$('.tabs button', root).forEach(x => x.classList.toggle('on', x === b));
-    $$('form', root).forEach(f => f.classList.toggle('hidden', f.dataset.form !== b.dataset.tab));
-    formError(root); const i = $(`form[data-form="${b.dataset.tab}"] input`, root); if (i) i.focus();
+  const tabs = $$('.tabs button', root);
+  const selectTab = name => {
+    tabs.forEach(b => {
+      const active = b.dataset.tab === name;
+      b.classList.toggle('on', active);
+      b.setAttribute('aria-pressed', active);
+    });
+    $$('form', root).forEach(f => f.classList.toggle('hidden', f.dataset.form !== name));
+    formError(root);
+  };
+  tabs.forEach(b => b.onclick = () => {
+    selectTab(b.dataset.tab);
+    $(`form[data-form="${b.dataset.tab}"] input`, root).focus();
   });
-  const done = data => { state.user = data.user; go('#/'); };
   const submit = (name, fn) => $(`form[data-form="${name}"]`, root).onsubmit = async e => {
     e.preventDefault(); formError(root);
-    try { done(await fn(Object.fromEntries(new FormData(e.target)))); } catch (err) { formError(root, err.message); }
+    const buttons = $$('button', root);
+    buttons.forEach(b => { b.disabled = true; });
+    try {
+      const { user } = await fn(Object.fromEntries(new FormData(e.target)));
+      state.user = user;
+      go(continueTo);
+    } catch (err) { formError(root, err.message); }
+    finally { buttons.forEach(b => { b.disabled = false; }); }
   };
   submit('student', () => api('POST', '/api/auth/student', { code: $('#code').value }));
   submit('login', d => api('POST', '/api/auth/login', d));
   submit('register', d => api('POST', '/api/auth/register', d));
-  $('#code').focus();
+  selectTab(initialTab);
+  $(`form[data-form="${initialTab}"] input`, root)?.focus();
 }
 
 // ---------------- home ----------------
@@ -338,13 +363,12 @@ async function viewHome() {
       <div class="row" style="margin-bottom:18px"><h1 class="grow">Your classes</h1>
         <button id="new-class">＋ New class</button></div>
       <div class="grid classes">
-        ${classes.map(c => `<div class="card class-card" data-id="${c.id}">
+        ${classes.map(c => `<a class="card class-card" href="#/class/${c.id}/projects">
           <div class="band" style="background:${esc(c.color)}">${esc(c.name)}</div>
-          <div class="body muted"><b>${c.student_count}</b> students · <b>${c.assignment_count}</b> projects</div></div>`).join('')}
-        <div class="card class-card new" id="new-class-2">＋ Create a class</div>
+          <div class="body muted"><b>${c.student_count}</b> students · <b>${c.assignment_count}</b> projects</div></a>`).join('')}
+        <button class="card class-card new" id="new-class-2">＋ Create a class</button>
       </div>
       ${classes.length ? '' : `<div class="empty"><div class="big">👋</div><p>Welcome! Create your first class to get started.</p></div>`}`);
-    $$('.class-card[data-id]').forEach(c => c.onclick = () => go(`#/class/${c.dataset.id}`));
     $('#new-class').onclick = $('#new-class-2').onclick = newClassModal;
   } else {
     page([], `
@@ -354,13 +378,12 @@ async function viewHome() {
       </div>
       <h2>Your classes</h2>
       <div class="grid classes">
-        ${classes.map(c => `<div class="card class-card" data-id="${c.id}">
+        ${classes.map(c => `<a class="card class-card" href="#/class/${c.id}/projects">
           <div class="band" style="background:${esc(c.color)}">${esc(c.name)}</div>
           <div class="body row"><span class="muted grow">with ${esc(c.teacher_name)}</span>
-            <span class="pill" style="background:var(--good);color:white;font-size:1rem">⭐ ${c.my_points}</span></div></div>`).join('')}
+            <span class="pill" style="background:var(--good);color:white;font-size:1rem">⭐ ${c.my_points}</span></div></a>`).join('')}
       </div>
       ${classes.length ? '' : `<div class="empty"><div class="big">🧐</div><p>You're not in any class yet.</p></div>`}`);
-    $$('.class-card[data-id]').forEach(c => c.onclick = () => go(`#/class/${c.dataset.id}`));
     if (classes.length === 1 && !sessionStorage.sdVisitedHome) { sessionStorage.sdVisitedHome = 1; return go(`#/class/${classes[0].id}`); }
     $('#my-avatar').onclick = async () => {
       const seed = String(Math.floor(Math.random() * 1e9));
@@ -568,15 +591,14 @@ function tabProjects(root, data) {
   root.innerHTML = `
     ${isTeacher ? `<div class="toolbar"><button id="new-a">＋ New project</button></div>` : ''}
     ${data.assignments.length ? '' : `<div class="empty"><div class="big">🧩</div><p>${isTeacher ? 'Create a project for your students to build in Snap!' : 'No projects yet. Check back soon!'}</p></div>`}
-    <div class="list">${data.assignments.map(a => `<div class="item click" data-a="${a.id}">
+    <div class="list">${data.assignments.map(a => `<a class="item click project-item" href="#/${isTeacher ? 'assignment' : 'work'}/${a.id}">
       <div class="icon-badge">${MODES[modeOf(a)].icon}</div>
       <div class="grow"><div class="title">${esc(a.title)} ${modePill(a)}</div>
         <div class="small muted">${a.due_date ? `Due ${esc(new Date(a.due_date + 'T00:00').toLocaleDateString())} · ` : ''}${a.reward ? `⭐ ${a.reward} points for turning in` : 'No points for turning in'}</div></div>
       ${isTeacher
         ? `<span class="pill submitted">${a.submitted_count}/${data.students.length} turned in</span>${a.to_review ? `<span class="pill todo">${a.to_review} to review</span>` : ''}`
         : `<span class="pill ${a.my_status || 'todo'}">${a.my_status ? STATUS[a.my_status] : 'To do'}</span>`}
-      </div>`).join('')}</div>`;
-  $$('[data-a]', root).forEach(el => el.onclick = () => go(isTeacher ? `#/assignment/${el.dataset.a}` : `#/work/${el.dataset.a}`));
+      </a>`).join('')}</div>`;
   if (isTeacher) $('#new-a', root).onclick = () => assignmentModal(id);
 }
 
@@ -603,7 +625,7 @@ function assignmentModal(classId, a) {
         <select name="hint_level">${[0, 1, 2, 3].map(l => `<option value="${l}" ${(a ? a.hint_level ?? 2 : 2) === l ? 'selected' : ''}>${HINT_LEVELS[l][0]}: ${HINT_LEVELS[l][1]}</option>`).join('')}</select>
       </div>
       ${editing ? '' : `<label>Starter project</label>
-        <select name="starter"><option value="blank">Blank project</option><option value="build">Build a starter next</option><option value="file">Import a file (Snap! .xml, .logo/.txt for Logo, .py for Python)</option></select>
+        <select name="starter"><option value="build">Build a starter next (students read and fix it)</option><option value="file">Import a file (Snap! .xml, .logo/.txt for Logo, .py for Python)</option><option value="blank">Blank project (students start from nothing)</option></select>
         <input name="file" type="file" accept=".xml,text/xml,.logo,.lgo,.txt,text/plain,.py,text/x-python" class="hidden" style="margin-top:8px">`}
       <div class="error"></div><div class="row end"><button>${editing ? 'Save' : 'Create project'}</button></div>
     </form>`, (m, close) => {
@@ -749,16 +771,19 @@ async function viewAssignment(aid) {
   page([{ label: c.name, href: `#/class/${c.id}/projects` }, { label: a.title }], `
     <div class="two-col">
       <div>
-        <h1>${esc(a.title)} ${modePill(a)}${a.bug_hunt ? ' <span class="pill bug">🐞 Bug hunt</span>' : ''}</h1>
+        <div class="project-heading">
+          <h1>${esc(a.title)} ${modePill(a)}${a.bug_hunt ? ' <span class="pill bug">🐞 Bug hunt</span>' : ''}</h1>
+          ${a.test_count ? `<a class="btn" href="#/pulse/${a.id}">📊 Class pulse</a>` : ''}
+        </div>
         <div class="row" style="margin-bottom:16px">
           <span class="pill todo">${counts.submitted} to review</span><span class="pill reviewed">${counts.reviewed} reviewed</span>
           <span class="pill draft">${counts.draft} in progress</span><span class="pill">${counts.none} not started</span></div>
-        <div class="gallery">${subs.map(s => `<div class="sub-card ${s.id ? '' : 'none'}" ${s.id ? `data-s="${s.id}"` : ''}>
-          <div class="shot">${s.thumbnail ? `<img src="${s.thumbnail}" alt="">` : s.id ? '🧩' : '💤'}</div>
+        <div class="gallery">${subs.map(s => `${s.id ? `<a class="sub-card" href="#/review/${s.id}">` : '<div class="sub-card none">'}
+          <div class="shot" aria-hidden="true">${s.thumbnail ? `<img src="${esc(s.thumbnail)}" alt="">` : s.id ? '🧩' : '💤'}</div>
           <div class="meta">${avatar(s.avatar, 30)}<b class="grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.name)}</b>
             ${s.tests_total ? `<span class="pill ${s.tests_passed === s.tests_total ? 'tests-all' : 'tests-some'}" title="Tests passed in the student's last test run">🧪 ${s.tests_passed}/${s.tests_total}</span>` : ''}
             ${s.id ? `<span class="pill ${s.status}">${s.status === 'reviewed' ? '★'.repeat(s.stars || 0) || 'Reviewed' : STATUS[s.status]}</span>` : '<span class="pill">Not started</span>'}</div>
-        </div>`).join('') || '<div class="empty">No students in this class yet.</div>'}</div>
+        ${s.id ? '</a>' : '</div>'}`).join('') || '<div class="empty">No students in this class yet.</div>'}</div>
       </div>
       <div class="card">
         <h3>Instructions</h3><p class="desc">${esc(a.description) || '<span class="muted">No instructions.</span>'}</p>
@@ -766,7 +791,6 @@ async function viewAssignment(aid) {
         ${a.test_count ? `<p class="small muted">🧪 ${a.test_count} test${a.test_count > 1 ? 's' : ''} (${a.public_test_count} public, ${a.test_count - a.public_test_count} hidden)</p>` : ''}
         <p class="small muted">${MODES[modeOf(a)].icon} ${MODES[modeOf(a)].label} · Starter: ${a.has_starter ? '✅ custom starter project' : 'blank project'}</p>
         <div class="list">
-          ${a.test_count ? `<a class="btn" href="#/pulse/${a.id}">📊 Class pulse</a>` : ''}
           ${modeOf(a) === 'python' && a.test_count ? `<a class="btn ghost" href="#/bugs/${a.id}">🐞 ${a.bug_hunt ? 'Edit bug hunt' : 'Make it a bug hunt'}</a>` : ''}
           <a class="${a.test_count ? 'btn ghost' : 'btn'}" href="#/starter/${a.id}">${MODES[modeOf(a)].icon} ${a.has_starter ? 'Edit' : 'Build'} starter in ${editorName(a)}</a>
           <button class="ghost" id="edit">✏️ Edit details</button>
@@ -774,7 +798,6 @@ async function viewAssignment(aid) {
         </div>
       </div>
     </div>`);
-  $$('[data-s]').forEach(el => el.onclick = () => go(`#/review/${el.dataset.s}`));
   $('#edit').onclick = () => assignmentModal(c.id, a);
   const del = $('#del');
   del.onclick = async () => {
@@ -985,7 +1008,7 @@ async function viewPulse(aid) {
   page([{ label: c.name, href: `#/class/${c.id}/projects` }, { label: a.title, href: `#/assignment/${a.id}` }, { label: 'Class pulse' }], `
     <div class="pulse-head">
       <div class="grow"><h1>📊 Class pulse</h1>
-        <p class="muted">How the class is doing on <b>${esc(a.title)}</b>, from every test run your students make. Updates live.</p></div>
+        <p class="muted"><b>${esc(a.title)}</b> · Progress and test results refresh every 30 seconds.</p></div>
     </div>
     <section class="pulse-status" id="p-status"></section>
     <div class="two-col pulse-cols">
@@ -1070,7 +1093,7 @@ async function viewPulse(aid) {
             ${g.helpers.length ? `<div class="people helpers"><span class="small"><b>🤝 Had this too and solved it:</b></span>${people(g.helpers)}</div>` : ''}
             ${g.example ? `<details><summary>Anonymous example to discuss</summary><pre class="pulse-code">${esc(g.example)}</pre></details>` : ''}
             <div class="pulse-lists">
-              <div><b>💬 Questions to ask</b><ul>${g.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul></div>
+              <div><b>💬 Questions to ask</b><ul>${g.questions.map(q => `<li>${named(q)}</li>`).join('')}</ul></div>
               <div><b>🗓️ Options for next lesson</b><ul>${g.options.map(o => `<li>${named(o)}</li>`).join('')}</ul></div>
             </div>
             <footer class="row"><span class="small muted grow">Does this match what you see in class?</span>
@@ -1132,6 +1155,12 @@ function editorShell(crumbs, barHTML, sideHTML, what = 'Snap!') {
     <div class="editor-bar">${barHTML}</div>
     <div class="editor-body"><div id="snap-host" style="flex:1;display:flex;min-width:0"><div class="empty" id="snap-loading" style="margin:auto">⏳ Starting ${what}…</div></div>
     ${sideHTML != null ? `<aside class="side" id="side">${sideHTML}</aside>` : ''}</div></div>`, true);
+  const toggle = $('#toggle');
+  if (toggle) toggle.onclick = () => setEditorSide($('#side').classList.contains('collapsed'));
+}
+function setEditorSide(open) {
+  $('#side').classList.toggle('collapsed', !open);
+  $('#toggle').setAttribute('aria-expanded', open);
 }
 async function startSnap(mode) {
   const host = $('#snap-host');
@@ -1150,23 +1179,27 @@ async function viewWork(aid) {
   const data = await api('GET', `/api/assignments/${aid}`);
   const a = data.assignment, c = data.class;
   let sub = data.submission;
+  const hasTerminalTests = modeOf(a) === 'terminal' && a.test_count > 0;
   const feedbackHTML = () => sub && (sub.feedback || sub.stars)
-    ? `<div class="card" style="background:#e8f1ee;box-shadow:none;margin-bottom:14px"><h3>Feedback from your teacher</h3>
-        <div class="stars-show">${'★'.repeat(sub.stars || 0)}<span>${'★'.repeat(3 - (sub.stars || 0))}</span></div>
+    ? `<div class="feedback-card"><h3>Feedback from your teacher</h3>
+        ${sub.stars ? `<div class="stars-show" role="img" aria-label="${sub.stars} out of 3 stars">${'★'.repeat(sub.stars)}<span>${'★'.repeat(3 - sub.stars)}</span></div>` : ''}
         <p class="desc">${esc(sub.feedback) || 'Great work!'}</p></div>` : '';
   editorShell([{ label: c.name, href: `#/class/${c.id}/projects` }, { label: a.title }],
     `<span class="title">${esc(a.title)}</span>${modePill(a)}<span class="pill ${sub?.status || 'todo'}" id="status">${sub ? STATUS[sub.status] : 'To do'}</span>
-     <span class="save-state" id="save-state"></span><div class="grow"></div>
-     <button class="ghost sm" id="toggle">📋 Instructions</button>
+     <span class="save-state" id="save-state" role="status"></span><div class="grow"></div>
+     <button class="ghost sm" id="toggle" aria-controls="side" aria-expanded="true">📋 Instructions</button>
+     ${hasTerminalTests ? '<button class="ghost sm" id="open-tests" disabled>🧪 Open tests</button>' : ''}
      <button class="ghost sm" id="save" disabled>💾 Save</button>
      <button class="good sm" id="submit" disabled>📬 ${sub && sub.status !== 'draft' ? 'Turn in again' : 'Turn in'}</button>`,
     `<div id="fb">${feedbackHTML()}</div>${a.bug_hunt ? `<div class="bug-banner"><b>🐞 Bug hunt</b><br>This program has a bug. Run the tests, work out what goes wrong and fix it. Change as little as you can: no need to rewrite it!</div>` : ''}<h3>Instructions</h3><p class="desc">${esc(a.description) || '<span class="muted">Have fun building!</span>'}</p>
      ${modeOf(a) === 'python' ? `<p class="small muted">🐍 Best done in <b>PyCharm</b>: open the <b>SnapDojo</b> tool window, log in with your code and open this project. You can also edit here.</p>` : ''}
-     ${a.test_count ? `<p class="small muted">🧪 ${a.test_count} test${a.test_count > 1 ? 's' : ''} to pass — ${modeOf(a) === 'python' ? 'run them from PyCharm' : 'open the <b>Tests</b> tab in the terminal'}.${sub && sub.tests_total ? ` Last run: ${sub.tests_passed}/${sub.tests_total} passed.` : ''}</p>` : ''}
+     ${a.test_count ? `<p class="small muted">🧪 ${a.test_count} test${a.test_count > 1 ? 's' : ''} · ${modeOf(a) === 'python' ? 'Run them from PyCharm.' : 'Open tests to compare your output with the expected output.'}</p>
+       <p id="test-score" class="test-score" role="status">${sub?.tests_total ? `Last run · ${sub.tests_passed}/${sub.tests_total} passed` : 'Run all tests to see your score.'}</p>` : ''}
      ${a.reward ? `<p class="small muted">⭐ Turn it in to earn ${a.reward} points.</p>` : ''}${a.due_date ? `<p class="small muted">📅 Due ${esc(a.due_date)}</p>` : ''}
      ${a.test_count ? '<div id="hints"></div>' : ''}`, editorName(a));
-  $('#toggle').onclick = () => $('#side').classList.toggle('collapsed');
-  if (sub && sub.status === 'draft' && !sub.feedback && window.innerWidth < 860) $('#side').classList.add('collapsed');
+  const testScore = $('#test-score');
+  const narrowEditor = matchMedia('(max-width: 860px)');
+  if (sub?.status === 'draft' && !sub.feedback && narrowEditor.matches) setEditorSide(false);
 
   const [snap, project] = await Promise.all([startSnap(modeOf(a)), api('GET', `/api/assignments/${aid}/project`)]);
   snap.load(project.xml, a.title);
@@ -1196,9 +1229,18 @@ async function viewWork(aid) {
   snap.setTests(a.tests, async results => {
     if (!sub || snap.dirty()) await save(false); // results are stored on the submission
     const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: snap.code ? snap.code() : null })).results;
+    if (testScore && r.length === a.test_count) testScore.textContent = `Last run · ${r.filter(test => test.pass).length}/${a.test_count} passed`;
     hintBox && hintBox.reload(); // a new run may unlock the next hint
     return r;
   });
+  if (hasTerminalTests) {
+    const openTests = $('#open-tests');
+    openTests.disabled = false;
+    openTests.onclick = () => {
+      if (narrowEditor.matches) setEditorSide(false);
+      snap.openTests();
+    };
+  }
   const hintBox = a.test_count ? studentHints($('#hints'), aid) : null;
   const autosave = setInterval(() => { if (snap.dirty()) save(false); }, 45000);
   // the teacher can ask for the latest version (🔄 Sync in their review screen): save now, even without changes
@@ -1252,27 +1294,30 @@ async function viewReview(sid) {
      <button class="ghost sm" id="sync" title="Ask ${esc(st.name)}'s open project to save now, then load the latest version">🔄 Sync</button>
      <button class="ghost sm" id="prev" ${prev ? '' : 'disabled'}>← ${prev ? esc(prev.name) : 'Prev'}</button>
      <button class="ghost sm" id="next" ${next ? '' : 'disabled'}>${next ? esc(next.name) : 'Next'} →</button>
-     <button class="ghost sm" id="toggle">💬 Feedback</button>`,
+     <button class="ghost sm" id="toggle" aria-controls="side" aria-expanded="true">💬 Feedback</button>`,
     `<h3>Feedback for ${esc(st.name)}</h3>
-     <label>Stars (each star = +1 point)</label><div class="stars">${[1, 2, 3].map(n => `<button type="button" data-star="${n}">★</button>`).join('')}</div>
-     <label>Comment</label><textarea id="feedback" rows="6" placeholder="What went well? What could they try next?">${esc(s.feedback)}</textarea>
+     <p id="stars-label" class="small muted">Stars (each star adds a point)</p><div class="stars" role="group" aria-labelledby="stars-label">${[1, 2, 3].map(n => `<button type="button" data-star="${n}" aria-label="${n} ${n === 1 ? 'star' : 'stars'}">★</button>`).join('')}</div>
+     <label for="feedback">Comment</label><textarea id="feedback" rows="6" placeholder="What went well? What could they try next?">${esc(s.feedback)}</textarea>
      <label style="display:flex;gap:8px;align-items:center;font-weight:700"><input type="checkbox" id="share" style="width:auto"> Share to the class story</label>
      <div class="error"></div>
      <button class="good" id="send" style="width:100%;justify-content:center;margin-top:12px">Send feedback</button>
      <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
      <h3>Instructions</h3><p class="desc small">${esc(a.description) || '<span class="muted">None</span>'}</p>`, editorName(a));
-  const paintStars = () => $$('[data-star]').forEach(b => b.classList.toggle('on', Number(b.dataset.star) <= stars));
+  const paintStars = () => $$('[data-star]').forEach(b => {
+    b.classList.toggle('on', Number(b.dataset.star) <= stars);
+    b.setAttribute('aria-pressed', Number(b.dataset.star) === stars);
+  });
   $$('[data-star]').forEach(b => b.onclick = () => { stars = stars === Number(b.dataset.star) ? 0 : Number(b.dataset.star); paintStars(); });
   paintStars();
-  $('#toggle').onclick = () => $('#side').classList.toggle('collapsed');
   if (prev) $('#prev').onclick = () => go(`#/review/${prev.id}`);
   if (next) $('#next').onclick = () => go(`#/review/${next.id}`);
   $('#send').onclick = async () => {
+    const reviewHash = location.hash;
     try {
       await api('POST', `/api/submissions/${sid}/review`, { stars, feedback: $('#feedback').value, share: $('#share').checked });
       if (stars - (s.stars || 0) > 0) burst('🏅', stars - (s.stars || 0), `Feedback sent to ${st.name}`); else toast('Feedback sent ✅');
       s.stars = stars;
-      setTimeout(() => go(next ? `#/review/${next.id}` : `#/assignment/${a.id}`), 900);
+      if (location.hash === reviewHash) go(next ? `#/review/${next.id}` : `#/assignment/${a.id}`);
     } catch (e) { formError($('#side'), e.message); }
   };
   const snap = await startSnap(modeOf(a));
