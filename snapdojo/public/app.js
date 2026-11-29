@@ -44,7 +44,7 @@ async function api(method, url, body) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth')) { state.user = null; go('#/login'); }
-    throw new Error(data.error || `Request failed (${res.status})`);
+    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
   }
   return data;
 }
@@ -1274,7 +1274,11 @@ async function viewWork(aid) {
       }
       return r;
     } catch (error) {
-      if (submit) submitButton.textContent = '↻ Retry turn-in';
+      if (submit) {
+        // a 4xx means nothing was delivered: send the project as it is at the next click, not this rejected copy
+        if (error.status >= 400 && error.status < 500) pendingTurnIn = undefined;
+        submitButton.textContent = pendingTurnIn ? '↻ Retry turn-in' : sub && sub.status !== 'draft' ? '📬 Turn in again' : '📬 Turn in';
+      }
       saveError(error, submit);
     } finally {
       pendingWrites--;
