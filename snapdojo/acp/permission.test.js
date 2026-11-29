@@ -3,24 +3,31 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { createInterface } = require('node:readline');
 const test = require('node:test');
 
 test('ACP reads the classroom and updates hints only with permission on an active turn', { timeout: 30000 }, async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'aula-hack-acp-'));
   const root = join(__dirname, '../..');
-  const app = spawn('bash', ['init.sh'], {
-    cwd: root, env: { ...process.env, PORT: '0', SNAPDOJO_HOST: '127.0.0.1', DATA_DIR: dataDir, OPENAI_API_KEY: '' },
+  // The server only checks that these files exist. Spawning it directly lets kill() stop it on Windows too.
+  for (const file of ['snap/src/gui.js', 'jslogo/logo.js']) {
+    mkdirSync(dirname(join(dataDir, file)), { recursive: true });
+    writeFileSync(join(dataDir, file), '');
+  }
+  const app = spawn(process.execPath, ['server.js'], {
+    cwd: join(__dirname, '..'), env: { ...process.env, PORT: '0', SNAPDOJO_HOST: '127.0.0.1', DATA_DIR: dataDir, OPENAI_API_KEY: '',
+      SNAP_DIR: join(dataDir, 'snap'), JSLOGO_DIR: join(dataDir, 'jslogo') },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   let agent, model;
-  t.after(() => {
-    agent?.kill();
-    app.kill();
+  t.after(async () => {
+    // Windows keeps the database locked until the processes have really exited
+    await Promise.all([agent, app].filter(p => p && p.exitCode === null && p.signalCode === null)
+      .map(p => { const closed = once(p, 'close'); p.kill(); return closed; }));
     model?.close();
     model?.closeAllConnections();
     rmSync(dataDir, { recursive: true, force: true });

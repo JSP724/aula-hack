@@ -172,7 +172,7 @@ npm run agent:install   # adds "SnapDojo Teacher" to ~/.jetbrains/acp.json, crea
 The settings can also come from env vars (`SNAPDOJO_URL`, `SNAPDOJO_EMAIL`, `SNAPDOJO_PASSWORD`, `OPENAI_API_KEY`,
 `OPENAI_MODEL`, `OPENAI_BASE_URL`). The agent logs in with `POST /api/auth/login` and `wantToken: true`.
 
-With Snap! and jslogo available to the launcher, run this integration test from the repository root.
+Run this integration test from the repository root. It needs neither Snap! nor jslogo.
 
 ```bash
 node --test snapdojo/acp/permission.test.js
