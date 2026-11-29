@@ -1,0 +1,58 @@
+# Aula Hack
+
+Un aula web para aprender programación corrigiendo programas que ya existen. El alumnado prueba sus hipótesis con bloques de Snap! y recibe pistas graduadas. El docente sigue los intentos, detecta dónde se atasca la clase y decide cómo intervenir.
+
+## Arranque local
+
+Requiere Node.js 22.13 o posterior con `node:sqlite` y npm. Python 3 se usa al validar las variantes de **Bug Hunt** en actividades Python.
+
+```bash
+./init.sh
+```
+
+Abre [Aula Hack](http://127.0.0.1:3000). El script instala las dependencias JavaScript fijadas en el lockfile. El servidor escucha en la interfaz local y guarda el estado SQLite en `snapdojo/data/`. Puedes cambiar el puerto con `PORT` y usar un directorio de datos aparte con `DATA_DIR`.
+
+Si has clonado el repositorio fuera del espacio de trabajo de HackEPS, extrae [Snap! 12.4.0](https://github.com/jmoenig/Snap/releases/tag/v12.4.0) en `Snap-12.4.0/` y descarga jslogo en la revisión usada por el proyecto.
+
+```bash
+git clone https://github.com/inexorabletash/jslogo.git jslogo-main
+git -C jslogo-main checkout --detach 26dfcac41daa4477182ce7c1a00acbd913ab5fd5
+```
+
+También puedes indicar `SNAP_DIR` y `JSLOGO_DIR`. En el espacio de trabajo original, el lanzador encuentra las dos dependencias en `../web/`.
+
+## Demostración
+
+Con el servidor en marcha, prepara una clase de prueba con cuentas ficticias. Usa el mismo `PORT` si lo has cambiado.
+
+```bash
+npm --prefix snapdojo run demo
+```
+
+1. Abre una ventana para el docente y otra privada para el alumno. El comando muestra las credenciales y enlaces de ambos.
+2. Como alumno, abre **The missing repetition**. Predice qué ocurre con una repetición, ejecuta **Run tests** y corrige el bloque de repetición del programa inicial.
+3. Como docente, abre **Class pulse** y observa qué pruebas fallan y cómo cambia el estado tras el siguiente intento. Prueba con Nora y Pol para comparar sus avances.
+4. Como alumno, entrega la actividad con **Turn in**. El docente puede abrir el trabajo, escribir un comentario y devolverlo.
+
+Para habilitar las pistas y el análisis de errores compartidos, inicia el servidor con `OPENAI_API_KEY` en el entorno. Las pistas usan el historial y el nivel que fija el docente. El análisis diagnostica intentos individuales y después agrupa patrones del aula. Las pruebas, la entrega y el panel de progreso funcionan sin clave.
+
+## Reto de JetBrains
+
+| Criterio en orden de prioridad | Cómo se muestra en Aula Hack |
+| --- | --- |
+| Implementación y prueba de concepto | Actividad completa sobre límites de un bucle, desde la predicción hasta la devolución docente. |
+| Experiencia e interfaz | Accesos por rol, edición visual por bloques y resultados de pruebas en el propio editor. |
+| Innovación | El alumno cambia una hipótesis entre intentos. El docente recibe patrones y preguntas para guiar la puesta en común. |
+| Características técnicas | Historial persistente, pistas graduadas, evolución por alumno y diagnóstico grupal en dos pasos. |
+| Desarrollo con agentes | El reto recomienda JetBrains Air y valora el trabajo real revisado allí. El agente docente ACP heredado se documenta en el [manual técnico](snapdojo/README.md#-teacher-agent-in-the-ide-acp-for-jetbrains-air--ai-assistant). |
+| Presentación | La demo sigue dos intentos del mismo ejercicio y muestra qué puede hacer el docente con esa información. |
+
+## Código y contribuciones
+
+Aula Hack parte de SnapDojo, la versión web aportada por Marc. Conserva Express, SQLite, el editor de bloques y las integraciones existentes. Consulta el [manual técnico](snapdojo/README.md) para los modos adicionales y el contrato de la API.
+
+Para contribuir, crea un fork o una rama y abre una pull request contra `main`. Explica qué flujo cambia y cómo lo has probado. El repositorio guarda código y ejemplos ficticios. Mantén fuera de Git las claves, los datos de aula y los artefactos locales.
+
+Snap! y jslogo se instalan desde sus fuentes originales con sus licencias [AGPL-3.0](https://github.com/jmoenig/Snap/blob/v12.4.0/LICENSE) y [Apache-2.0](https://github.com/inexorabletash/jslogo/blob/26dfcac41daa4477182ce7c1a00acbd913ab5fd5/LICENSE.md).
+
+El arranque documentado es local. Antes de alojar el servicio para usuarios externos hay que aislar la ejecución Python de **Bug Hunt** y controlar el alta de docentes.
