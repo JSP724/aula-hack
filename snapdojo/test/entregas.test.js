@@ -128,6 +128,32 @@ test('retrying the same turn-in keeps a single delivery', async () => {
   assert.equal((await mine(nora)).versions.length, 1);
 });
 
+test('a late retry leaves the latest delivery and draft intact', async () => {
+  const { teacher, nora, pol, classId, aid, mine } = await classroom(await startApp());
+  const path = `/api/assignments/${aid}/submission`;
+  const turnIn = (xml, request_id, status = 200) => nora('PUT', path, { xml, submit: true, request_id }, status);
+  const draft = project('C');
+  assert.equal((await turnIn(A, 'operation-a')).version, 1);
+  assert.equal((await turnIn(A, 'another-operation')).repeated, true);
+  assert.equal((await turnIn(B, 'operation-b')).version, 2);
+  await nora('PUT', path, { xml: draft });
+
+  for (const key of ['operation-a', 'another-operation']) {
+    assert.deepEqual(await turnIn(project('A', 'redrawn'), key), {
+      ok: true, status: 'submitted', awarded: 0, version: 1, repeated: true,
+    });
+  }
+  await turnIn(B, 'operation-a', 409);
+  await turnIn(A, {}, 400);
+  const review = await teacher('GET', `/api/submissions/${(await mine(nora)).id}`);
+  assert.equal(review.versions.length, 2);
+  assert.equal(review.version.xml, B);
+  assert.equal(review.submission.xml, draft);
+  const { points } = await teacher('GET', `/api/classes/${classId}/points`);
+  assert.deepEqual(points.filter(p => p.source === 'submission').map(p => p.points), [2]);
+  assert.equal((await pol('PUT', path, { xml: B, submit: true, request_id: 'operation-a' })).version, 1);
+});
+
 test('a score travels only with the code it was measured on', async () => {
   const app = await startApp();
   const { nora, aid, send, mine } = await classroom(app);
@@ -145,6 +171,21 @@ test('a score travels only with the code it was measured on', async () => {
   [v1, v2] = (await mine(nora)).versions;
   assert.deepEqual([v2.tests_passed, v2.tests_total], [1, 2]);
   assert.deepEqual([v1.tests_passed, v1.tests_total], [2, 2], 'version 1 keeps its own score');
+});
+
+test('outputs from an older draft do not score the current delivery', async () => {
+  const { nora, aid, send, mine } = await classroom(await startApp());
+  const savedA = await send(nora, A, false);
+  assert.match(savedA.project_hash, /^[a-f0-9]{64}$/);
+  const savedB = await send(nora, B, false);
+  await send(nora, B, true);
+  const check = project_hash => nora('POST', `/api/assignments/${aid}/check`, {
+    results: [{ id: 0, output: 'step' }, { id: 1, output: 'step\nstep' }], project_hash,
+  });
+  assert.equal((await check(savedA.project_hash)).results.length, 2);
+  assert.equal((await mine(nora)).versions[0].tests_total, null);
+  await check(savedB.project_hash);
+  assert.equal((await mine(nora)).versions[0].tests_passed, 2);
 });
 
 test('a version belongs to its own work, and drafts can still be commented', async () => {

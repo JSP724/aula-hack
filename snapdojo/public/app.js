@@ -138,8 +138,8 @@ function mountSnap(container, mode = 'game') {
         code: () => (w.SnapTerminal && w.SnapTerminal.active && w.SnapTerminal.codeText()) || null,
         dirty: () => ide.unsavedChanges(),
         clean: () => ide.resetUnsavedChanges(),
-        // terminal mode: show the 🧪 Tests tab (check(results) -> [{id, pass}]; omit it to compare locally)
-        setTests(tests, check, teacher) { if (w.SnapTerminal && w.SnapTerminal.active && w.SnapDojoMode === 'terminal') w.SnapTerminal.setTests(tests, check, teacher); },
+        // Terminal mode: omit the check callback to compare locally.
+        setTests(tests, check, teacher, beforeRun) { if (w.SnapTerminal && w.SnapTerminal.active && w.SnapDojoMode === 'terminal') w.SnapTerminal.setTests(tests, check, teacher, beforeRun); },
         openTests() {
           w.SnapTerminal.showTab('tests');
           w.document.querySelector('#sd-term [data-act="runtests"]')?.focus();
@@ -1211,34 +1211,55 @@ async function viewWork(aid) {
   $('#save').disabled = $('#submit').disabled = false;
 
   let saving = false;
+  let pendingTurnIn;
   const stateEl = $('#save-state');
-  async function save(submit = false) {
+  const content = xml => xml.replace(/<(thumbnail|pentrails)>[\s\S]*?<\/\1>/g, '');
+  async function save(submit = false, xml) {
     if (saving) return; saving = true;
     stateEl.textContent = 'Saving…';
     try {
-      const r = await api('PUT', `/api/assignments/${aid}/submission`, { xml: snap.xml(), thumbnail: snap.thumbnail(), submit });
-      snap.clean();
+      const body = { xml: xml ?? snap.xml(), thumbnail: snap.thumbnail(), submit };
+      if (submit) {
+        if (pendingTurnIn && content(pendingTurnIn.xml) === content(body.xml)) {
+          Object.assign(body, pendingTurnIn);
+        } else {
+          // getRandomValues also works on the pilot's plain HTTP LAN address.
+          body.request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+          pendingTurnIn = body;
+        }
+      }
+      const r = await api('PUT', `/api/assignments/${aid}/submission`, body);
+      if (submit) pendingTurnIn = undefined;
+      if (!r.repeated && content(snap.xml()) === content(body.xml)) snap.clean();
       sub = { ...(sub || {}), status: r.status };
       const st = $('#status'); if (st) { st.className = `pill ${r.status}`; st.textContent = STATUS[r.status]; }
       stateEl.textContent = `Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
       if (submit) {
         $('#submit').textContent = '📬 Turn in again';
         stateEl.textContent = `Turned in as version ${r.version}`;
-        if (r.repeated) toast(`No changes since version ${r.version}: it is already turned in.`);
+        if (r.repeated) toast(`Version ${r.version} is already turned in.`);
         else if (r.awarded) burst('📬', r.awarded, 'Project turned in!'); else { chime(true); toast('Turned in! Your teacher will take a look 👀'); }
       }
+      return r;
     } catch (e) { stateEl.textContent = '⚠️ Not saved'; toast(e.message); }
     finally { saving = false; }
   }
   $('#save').onclick = () => save(false);
   $('#submit').onclick = () => save(true);
   // the server judges the outputs, so hidden expected outputs never reach the browser
-  snap.setTests(a.tests, async results => {
-    if (!sub || snap.dirty()) await save(false); // results are stored on the submission
-    const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: snap.code ? snap.code() : null })).results;
+  snap.setTests(a.tests, async (results, run) => {
+    if (content(snap.xml()) !== content(run.xml)) throw new Error('The project changed during the tests. Run them again.');
+    const r = (await api('POST', `/api/assignments/${aid}/check`, { results, code: run.code, project_hash: run.hash })).results;
     if (testScore && r.length === a.test_count) testScore.textContent = `Last run · ${r.filter(test => test.pass).length}/${a.test_count} passed`;
     hintBox && hintBox.reload(); // a new run may unlock the next hint
     return r;
+  }, false, async () => {
+    const xml = snap.xml();
+    const code = snap.code();
+    const saved = await save(false, xml);
+    if (!saved) throw new Error('Save the project before running tests.');
+    if (content(snap.xml()) !== content(xml)) throw new Error('The project changed while saving. Run the tests again.');
+    return { xml, code, hash: saved.project_hash };
   });
   if (hasTerminalTests) {
     const openTests = $('#open-tests');
