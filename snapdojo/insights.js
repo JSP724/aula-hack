@@ -101,6 +101,7 @@ function pulse(a, classId) {
 
 // ---------------------------------------------------------------- OpenAI
 async function chatJSON(system, user, name, schema) {
+  const err = msg => Object.assign(new Error(msg), { status: 502 });
   const res = await fetch(`${OPENAI_URL}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
@@ -110,12 +111,14 @@ async function chatJSON(system, user, name, schema) {
       response_format: { type: 'json_schema', json_schema: { name, strict: true, schema } },
     }),
     signal: AbortSignal.timeout(90_000),
-  });
-  const body = await res.json().catch(() => ({}));
-  const err = msg => Object.assign(new Error(msg), { status: 502 });
+  }).catch(e => { throw err(`AI request failed: ${e.name === 'TimeoutError' ? 'it took too long' : 'the service is unreachable'}`); });
+  const body = (await res.json().catch(() => null)) || {};
   if (!res.ok) throw err(`AI request failed (${res.status}): ${body.error?.message || 'unknown error'}`);
-  const text = body.choices?.[0]?.message?.content;
-  try { return JSON.parse(text); } catch (_) { throw err('AI returned an unreadable answer'); }
+  // a refusal has no content, and compatible providers may ignore the schema: nothing half-formed gets cached
+  let out = null;
+  try { out = JSON.parse(body.choices?.[0]?.message?.content); } catch (_) {}
+  if (!out || typeof out !== 'object' || !schema.required.every(k => k in out)) throw err('AI returned an unreadable answer');
+  return out;
 }
 
 const obj = (props, req = Object.keys(props)) => ({ type: 'object', properties: props, required: req, additionalProperties: false });
@@ -275,6 +278,10 @@ ${lines.join('\n\n')}`;
       diagnosed: lines.length,
       labels: Object.fromEntries([...label].map(([id, l]) => [l, id])), // the model's texts mention S1, S2…
     };
+    // a failed diagnosis or a forgetful grouping must not hide a struggling student from the teacher
+    const grouped = new Set(data.groups.flatMap(g => g.students));
+    const left = jobs.filter(j => !j.solved && !grouped.has(j.s.id)).map(j => label.get(j.s.id));
+    if (left.length) data.observations.push(`Not covered by any group, worth a direct check-in: ${left.join(', ')}.`);
     const r = db.prepare('INSERT INTO insights (assignment_id, last_attempt_id, data, model) VALUES (?,?,?,?)')
       .run(a.id, p.last_attempt_id, JSON.stringify(data), OPENAI_MODEL);
     return latestInsight(a.id, Number(r.lastInsertRowid));

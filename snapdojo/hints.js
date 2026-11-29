@@ -63,7 +63,9 @@ function status(a, sid) {
     const prevRun = runs.find(r => r.id === prev.attempt_id);
     if (last.id === prev.attempt_id || (prevRun && last.code_hash === prevRun.code_hash))
       return { ...base, available: false, reason: 'Try a change to your code based on the last hint, then run the tests again to unlock the next one.' };
-    const improved = prevRun && last.passed > prevRun.passed;
+    // only full runs are comparable: a single-test run says nothing about the overall score
+    const scoreAt = id => [...runs].reverse().find(r => r.full_run && r.id <= id)?.passed;
+    const improved = prevRun && scoreAt(last.id) > scoreAt(prevRun.id);
     level = improved ? 1 : Math.min(max, prev.level + 1);
   }
   return { ...base, available: true, level, attempt_id: last.id };
@@ -109,6 +111,20 @@ ${diag ? `\nWhat seems to be going on (for you only, don't quote it): ${diag.mis
 ${earlier.length ? `\nHints already given, which did not solve it yet:\n${earlier.map(h => `- level ${h.level}: ${h.hint}${h.experiment ? ` (experiment: ${h.experiment})` : ''}${h.helpful === false ? ' [student said: not helpful]' : ''}`).join('\n')}` : ''}`;
 }
 
+// The model never receives hidden expected outputs, but it can infer them from the rest. Last check before showing a hint.
+// shortcut: literal matches of 3+ characters only; a paraphrased or shorter answer gets through, review real hint logs.
+function revealsHidden(text, a, tests, run, code) {
+  const flat = s => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  // what the student can already see is no secret
+  const seen = flat([a.description, code, ...run.results.map(r => r.output), ...tests.filter(t => t.public).map(t => t.expected)].join('\n'));
+  const said = flat(text);
+  return tests.some(t => {
+    const secret = t.public ? '' : flat(t.expected);
+    if (secret.length < 3 || seen.includes(secret)) return false;
+    return new RegExp(`(?<![\\p{L}\\p{N}])${secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(said);
+  });
+}
+
 const pending = new Set();
 
 async function request(a, sid) {
@@ -133,6 +149,7 @@ async function request(a, sid) {
     const data = { hint: String(out.hint || '').slice(0, 1200), experiment: st.level >= 2 ? String(out.experiment || '').slice(0, 600) : '',
       concept: String(out.concept || '').slice(0, 60) };
     if (!data.hint) fail(502, 'The hint came back empty. Try again.');
+    if (revealsHidden(Object.values(data).join('\n'), a, tests, run, code)) fail(502, 'That hint gave too much away. Ask again.');
     const r = db.prepare('INSERT INTO hints (assignment_id, student_id, attempt_id, level, data) VALUES (?,?,?,?,?)')
       .run(a.id, sid, run.id, st.level, JSON.stringify(data));
     return rowToHint(db.prepare('SELECT * FROM hints WHERE id = ?').get(r.lastInsertRowid));
