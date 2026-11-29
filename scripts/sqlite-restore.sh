@@ -22,6 +22,10 @@ try {
   source.close();
 } catch (e) { stop(`No es una copia válida de Aula Hack: ${e.message}`); }
 
+// write the new file first: if the disk fills up, the current database is still in its place
+const incoming = `${target}.nueva`;
+fs.copyFileSync(copy, incoming);
+
 let previous = '';
 if (fs.existsSync(target)) {
   try {
@@ -29,12 +33,15 @@ if (fs.existsSync(target)) {
     const live = new DatabaseSync(target);
     live.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);');
     live.close();
-  } catch (e) { stop(`La base está en uso o no se puede abrir. Detén el servidor y repite. (${e.message})`); }
+  } catch (e) {
+    fs.rmSync(incoming, { force: true });
+    stop(`La base está en uso o no se puede abrir. Detén el servidor y repite. (${e.message})`);
+  }
   previous = `${target}.antes-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   fs.renameSync(target, previous);
 }
 for (const extra of ['-wal', '-shm']) fs.rmSync(target + extra, { force: true });
-fs.copyFileSync(copy, target, fs.constants.COPYFILE_EXCL);
+fs.renameSync(incoming, target);
 console.log(`Restaurada ${copy} en ${target}`);
 if (previous) console.log(`La base anterior queda en ${previous}`);
 JS
