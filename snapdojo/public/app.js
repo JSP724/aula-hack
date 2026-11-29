@@ -1302,7 +1302,7 @@ async function viewReview(sid) {
   editorShell([{ label: c.name, href: `#/class/${c.id}/projects` }, { label: a.title, href: `#/assignment/${a.id}` }, { label: st.name }],
     `${avatar(st.avatar, 32)}<span class="title">${esc(st.name)}</span><span class="pill ${s.status}">${STATUS[s.status]}</span>
      <select id="version" aria-label="Version on screen" style="width:auto;margin:0">
-       ${versions.map(v => `<option value="${v.number}" ${shown?.number === v.number ? 'selected' : ''}>Version ${v.number}${v.reviewed_at ? ' · reviewed' : ''}</option>`).join('')}
+       ${versions.map(v => `<option value="${v.number}" ${shown?.number === v.number ? 'selected' : ''}>Version ${v.number}${v.reviewed_at ? ' · reviewed' : ''}${v.rebuilt ? ' · saved again after turn-in' : ''}</option>`).join('')}
        <option value="draft" ${shown ? '' : 'selected'}>Current draft (not turned in)</option></select>
      <span class="save-state" id="save-state" role="status"></span><div class="grow"></div>
      <button class="ghost sm" id="sync" title="Ask ${esc(st.name)}'s open project to save now, then load the latest version">🔄 Sync</button>
@@ -1339,9 +1339,8 @@ async function viewReview(sid) {
   $('#send').onclick = async () => {
     const reviewHash = location.hash;
     try {
-      await api('POST', `/api/submissions/${sid}/review`, { version_id: shown?.id, stars, feedback: $('#feedback').value, share: $('#share').checked });
-      if (stars - (s.stars || 0) > 0) burst('🏅', stars - (s.stars || 0), `Feedback sent to ${st.name}`); else toast('Feedback sent ✅');
-      s.stars = stars;
+      const r = await api('POST', `/api/submissions/${sid}/review`, { version_id: shown?.id, draft: !shown, stars, feedback: $('#feedback').value, share: $('#share').checked });
+      if (r.awarded > 0) burst('🏅', r.awarded, `Feedback sent to ${st.name}`); else toast('Feedback sent ✅');
       if (location.hash === reviewHash) go(next ? `#/review/${next.id}` : `#/assignment/${a.id}`);
     } catch (e) { formError($('#side'), e.message); }
   };

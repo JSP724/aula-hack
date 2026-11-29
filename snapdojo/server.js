@@ -444,7 +444,7 @@ app.get('/api/assignments/:aid/project', wrap((req, res) => {
 // ---------- turned-in versions ----------
 // Snap! stores a picture of the stage inside the project, so two saves of the same blocks can differ there
 const fingerprint = xml => crypto.createHash('sha256').update(String(xml || '').replace(/<(thumbnail|pentrails)>[\s\S]*?<\/\1>/g, '')).digest('hex');
-const versionsOf = sid => db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at
+const versionsOf = sid => db.prepare(`SELECT id, number, tests_passed, tests_total, stars, feedback, submitted_at, reviewed_at, rebuilt
   FROM versions WHERE submission_id = ? ORDER BY number`).all(sid);
 const latestVersion = sid => db.prepare('SELECT * FROM versions WHERE submission_id = ? ORDER BY number DESC LIMIT 1').get(sid);
 
@@ -460,6 +460,7 @@ app.put('/api/assignments/:aid/submission', wrap((req, res) => {
   const deliver = submit && !repeated;
   const status = deliver ? 'submitted' : existing ? existing.status : 'draft'; // a draft save never changes the state
   const number = deliver ? (last ? last.number : 0) + 1 : last?.number;
+  let awarded = 0;
   db.exec('BEGIN');
   try {
     let sid = existing?.id;
@@ -475,14 +476,13 @@ app.put('/api/assignments/:aid/submission', wrap((req, res) => {
       db.prepare('INSERT INTO versions (submission_id, number, xml, thumbnail, tests_passed, tests_total) VALUES (?,?,?,?,?,?)')
         .run(sid, number, xml, thumb, tested ? existing.tests_passed : null, tested ? existing.tests_total : null);
     }
+    if (submit && a.reward > 0 && !(existing && existing.submitted_at)) {
+      awardPoints(cls.id, req.user.id, `Turned in “${a.title}”`, '📬', a.reward, 'submission');
+      awarded = a.reward;
+    }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
   liveSync.saved(a.id, req.user.id);
-  let awarded = 0;
-  if (submit && a.reward > 0 && !(existing && existing.submitted_at)) {
-    awardPoints(cls.id, req.user.id, `Turned in “${a.title}”`, '📬', a.reward, 'submission');
-    awarded = a.reward;
-  }
   res.json({ ok: true, status, awarded, ...(submit ? { version: number, repeated } : {}) });
 }));
 
@@ -725,6 +725,8 @@ app.post('/api/submissions/:sid/review', wrap((req, res) => {
   const feedback = str(req.body.feedback, 3000);
   const target = req.body.version_id == null ? latestVersion(s.id)
     : db.prepare('SELECT * FROM versions WHERE id = ? AND submission_id = ?').get(Number(req.body.version_id), s.id) || fail(404, 'Version not found');
+  // the teacher was writing about the draft, but something has been turned in since: do not attach it to that
+  if (req.body.draft && target) fail(409, 'This work has been turned in since you opened it. Reload and pick a version.');
   let total = stars, shown = feedback, status = 'reviewed';
   if (target) {
     db.prepare('UPDATE versions SET stars = ?, feedback = ?, reviewed_at = unixepoch() WHERE id = ?').run(stars, feedback, target.id);
@@ -742,7 +744,7 @@ app.post('/api/submissions/:sid/review', wrap((req, res) => {
     db.prepare('INSERT INTO posts (class_id, author_id, text, submission_id, version_id) VALUES (?,?,?,?,?)')
       .run(cls.id, req.user.id, text, s.id, target ? target.id : null);
   }
-  res.json({ ok: true, status });
+  res.json({ ok: true, status, awarded: newStars });
 }));
 
 // ---------- static ----------
