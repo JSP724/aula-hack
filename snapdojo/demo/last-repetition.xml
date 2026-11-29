@@ -1,0 +1,26 @@
+<project name="The missing repetition" app="Snap! 12.4.0, https://snap.berkeley.edu" version="2">
+  <scenes select="1">
+    <scene name="The missing repetition">
+      <stage name="Stage" width="480" height="360" costume="0" tempo="60" id="1">
+        <variables/>
+        <blocks/>
+        <scripts>
+          <script x="24" y="24">
+            <block s="receiveGo"/>
+            <block s="doRepeat">
+              <block s="reportDifference">
+                <block s="termInput"><l>How many steps?</l></block>
+                <l>1</l>
+              </block>
+              <script>
+                <block s="termPrint"><list><l>step</l></list></block>
+              </script>
+            </block>
+          </script>
+        </scripts>
+        <sprites/>
+      </stage>
+      <variables/>
+    </scene>
+  </scenes>
+</project>

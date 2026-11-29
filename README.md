@@ -30,7 +30,7 @@ npm --prefix snapdojo run demo
 ```
 
 1. Abre una ventana para el docente y otra privada para el alumno. El comando muestra las credenciales y enlaces de ambos.
-2. Como alumno, abre **The missing repetition**. Predice qué ocurre con una repetición, ejecuta **Run tests** y corrige el bloque de repetición del programa inicial.
+2. Como alumno, abre **The missing repetition**. Predice qué ocurre con una repetición, abre **Tests**, pulsa **Run all tests** y corrige el bloque de repetición del programa inicial.
 3. Como docente, abre **Class pulse** y observa qué pruebas fallan y cómo cambia el estado tras el siguiente intento. Prueba con Nora y Pol para comparar sus avances.
 4. Como alumno, entrega la actividad con **Turn in**. El docente puede abrir el trabajo, escribir un comentario y devolverlo.
 
