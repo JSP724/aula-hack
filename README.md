@@ -37,7 +37,7 @@ npm --prefix snapdojo run demo
 4. Vuelve a Nora desde **Student exercise**. Corrige el límite del bloque **repeat**, ejecuta las pruebas hasta obtener **3/3** y pulsa **Turn in**. El panel docente debe mostrar a Nora como **Solved** y a Pol como **Working**. Puedes recargar **Class pulse** para ver el cambio de inmediato.
 5. Desde la actividad, el docente abre la entrega de Nora, escribe un comentario y pulsa **Send feedback**. Nora puede leerlo al volver a abrir el ejercicio.
 
-Para habilitar las pistas y el análisis de errores compartidos, inicia el servidor con `OPENAI_API_KEY` en el entorno. Las pistas usan el historial y el nivel que fija el docente. El análisis diagnostica intentos individuales y después agrupa patrones del aula. Las pruebas, la entrega y el panel de progreso funcionan sin clave.
+Para habilitar las pistas y el análisis de errores compartidos, inicia el servidor con `OPENAI_API_KEY` en el entorno o en un fichero `.env` en la raíz (ignorado por Git; una variable de entorno tiene preferencia). Las pistas usan el historial y el nivel que fija el docente. El análisis diagnostica intentos individuales y después agrupa patrones del aula. Las pruebas, la entrega y el panel de progreso funcionan sin clave.
 
 ## Reto de JetBrains
 
