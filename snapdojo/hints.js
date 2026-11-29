@@ -39,16 +39,17 @@ const fail = (status, msg) => { throw Object.assign(new Error(msg), { status });
 const rowToHint = h => ({ id: h.id, level: h.level, attempt_id: h.attempt_id, helpful: h.helpful === null ? null : !!h.helpful,
   created_at: h.created_at, ...JSON.parse(h.data) });
 
-function studentRuns(aid, sid) {
-  return db.prepare('SELECT id, student_id, code_hash, passed, total, full_run, results, created_at FROM attempts WHERE assignment_id = ? AND student_id = ? ORDER BY id')
-    .all(aid, sid).map(r => ({ ...r, results: JSON.parse(r.results) }));
+// only runs of the current tests: older results say nothing about what is failing now
+function studentRuns(a, sid) {
+  return db.prepare('SELECT id, student_id, code_hash, passed, total, full_run, results, created_at FROM attempts WHERE assignment_id = ? AND student_id = ? AND tests_rev = ? ORDER BY id')
+    .all(a.id, sid, a.tests_rev).map(r => ({ ...r, results: JSON.parse(r.results) }));
 }
 const hintsOf = (aid, sid) => db.prepare('SELECT * FROM hints WHERE assignment_id = ? AND student_id = ? ORDER BY id').all(aid, sid);
 
 // can this student get a hint now, and at which level?
 function status(a, sid) {
   const max = a.hint_level ?? DEFAULT_LEVEL;
-  const runs = studentRuns(a.id, sid);
+  const runs = studentRuns(a, sid);
   const given = hintsOf(a.id, sid);
   const last = runs[runs.length - 1];
   const prev = given[given.length - 1];
@@ -66,7 +67,8 @@ function status(a, sid) {
     // only full runs are comparable: a single-test run says nothing about the overall score
     const scoreAt = id => [...runs].reverse().find(r => r.full_run && r.id <= id)?.passed;
     const improved = prevRun && scoreAt(last.id) > scoreAt(prevRun.id);
-    level = improved ? 1 : Math.min(max, prev.level + 1);
+    // a hint given before the tests changed cannot be compared: stay at its level
+    level = Math.min(max, !prevRun ? prev.level : improved ? 1 : prev.level + 1);
   }
   return { ...base, available: true, level, attempt_id: last.id };
 }
@@ -138,7 +140,7 @@ async function request(a, sid) {
   pending.add(key);
   try {
     const tests = parseTests(a);
-    const runs = studentRuns(a.id, sid);
+    const runs = studentRuns(a, sid);
     const run = runs.find(r => r.id === st.attempt_id);
     const code = insights.codeOf(run.code_hash);
     if (!code) fail(400, 'Save your project and run the tests again.');

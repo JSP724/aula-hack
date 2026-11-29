@@ -412,6 +412,14 @@ app.post('/api/classes/:id/assignments', wrap((req, res) => {
 
 app.put('/api/assignments/:aid', wrap((req, res) => {
   const { a } = assignmentFor(req, req.params.aid, { teacherOnly: true });
+  const tests = req.body.tests === undefined ? a.tests : cleanTests(req.body.tests);
+  // what a run is judged by: showing or hiding a case changes nothing about its result
+  const cases = json => JSON.stringify(parseTests({ tests: json }).map(t => [t.input, t.expected]));
+  if (cases(tests) !== cases(a.tests)) {
+    db.prepare('UPDATE assignments SET tests_rev = tests_rev + 1 WHERE id = ?').run(a.id);
+    // current progress waits for a new run; turned-in versions keep the score they had
+    db.prepare('UPDATE submissions SET tests_passed = NULL, tests_total = NULL, tests_xml_hash = NULL WHERE assignment_id = ?').run(a.id);
+  }
   db.prepare('UPDATE assignments SET title = ?, description = ?, starter_xml = ?, reward = ?, due_date = ?, mode = ?, tests = ?, hint_level = ? WHERE id = ?').run(
     str(req.body.title, 120) || a.title,
     typeof req.body.description === 'string' ? str(req.body.description, 5000) : a.description,
@@ -419,7 +427,7 @@ app.put('/api/assignments/:aid', wrap((req, res) => {
     req.body.reward === undefined ? a.reward : Math.max(0, Math.min(10, parseInt(req.body.reward, 10) || 0)),
     req.body.due_date === undefined ? a.due_date : (str(req.body.due_date, 10) || null),
     modeOf(req.body.mode) || a.mode,
-    req.body.tests === undefined ? a.tests : cleanTests(req.body.tests),
+    tests,
     hintLevel(req.body.hint_level, a.hint_level),
     a.id);
   res.json({ ok: true });
@@ -534,6 +542,9 @@ app.post('/api/assignments/:aid/check', wrap((req, res) => {
   const { a } = assignmentFor(req, req.params.aid);
   const tests = parseTests(a);
   const outputs = Array.isArray(req.body.results) ? req.body.results : [];
+  // a tab opened before the teacher edited the tests ran other cases. Clients that send no revision are taken as current.
+  if (req.body.tests_rev !== undefined && req.body.tests_rev !== a.tests_rev)
+    fail(409, 'Your teacher changed the tests. Reload the page and run them again.');
   const projectHash = req.body.project_hash;
   if (projectHash !== undefined && (typeof projectHash !== 'string' || !/^[a-f0-9]{64}$/.test(projectHash))) fail(400, 'Invalid tested project');
   const seen = new Set();
@@ -582,8 +593,8 @@ function attemptCode(a, studentId, clientCode) {
 function recordAttempt(a, studentId, judged, passed, full, clientCode) {
   try {
     const hash = snapshotCode(attemptCode(a, studentId, clientCode));
-    db.prepare('INSERT INTO attempts (assignment_id, student_id, code_hash, passed, total, full_run, results) VALUES (?,?,?,?,?,?,?)')
-      .run(a.id, studentId, hash, passed, judged.length, full ? 1 : 0, JSON.stringify(judged));
+    db.prepare('INSERT INTO attempts (assignment_id, student_id, code_hash, passed, total, full_run, results, tests_rev) VALUES (?,?,?,?,?,?,?,?)')
+      .run(a.id, studentId, hash, passed, judged.length, full ? 1 : 0, JSON.stringify(judged), a.tests_rev);
   } catch (e) { console.error('Could not record attempt:', e.message); } // never break the student's test run
 }
 
@@ -592,12 +603,13 @@ app.get('/api/assignments/:aid/attempts', wrap((req, res) => {
   const { a, cls } = assignmentFor(req, req.params.aid, { teacherOnly: true });
   const sid = req.query.student ? parseInt(req.query.student, 10) : null;
   const rows = db.prepare(`
-    SELECT t.id, t.student_id, u.name, t.passed, t.total, t.full_run, t.results, t.code_hash, t.created_at
+    SELECT t.id, t.student_id, u.name, t.passed, t.total, t.full_run, t.results, t.code_hash, t.created_at, t.tests_rev
     FROM attempts t JOIN users u ON u.id = t.student_id
     JOIN enrollments e ON e.student_id = t.student_id AND e.class_id = ?
     WHERE t.assignment_id = ? AND (? IS NULL OR t.student_id = ?)
     ORDER BY t.created_at, t.id`).all(cls.id, a.id, sid, sid);
-  const attempts = rows.map(r => ({ ...r, full_run: !!r.full_run, results: JSON.parse(r.results) }));
+  const all = rows.map(r => ({ ...r, full_run: !!r.full_run, results: JSON.parse(r.results) }));
+  const attempts = all.filter(t => t.tests_rev === a.tests_rev);
   const students = {};
   for (const t of attempts) {
     const s = students[t.student_id] ||= { student_id: t.student_id, name: t.name, attempts: 0, code_versions: new Set(),
@@ -613,6 +625,7 @@ app.get('/api/assignments/:aid/attempts', wrap((req, res) => {
     assignment: { id: a.id, title: a.title, mode: a.mode, test_count: parseTests(a).length },
     students: Object.values(students).map(s => ({ ...s, code_versions: s.code_versions.size })),
     attempts,
+    earlier_attempts: all.filter(t => t.tests_rev !== a.tests_rev), // made with tests the teacher has since changed
   });
 }));
 

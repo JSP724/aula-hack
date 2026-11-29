@@ -120,6 +120,10 @@ CREATE TABLE IF NOT EXISTS attempts (
 CREATE INDEX IF NOT EXISTS idx_attempts_assignment ON attempts(assignment_id, student_id, created_at);
 `);
 
+// tests_rev counts changes to the inputs or expected outputs: a run, and the score from it, belongs to one revision
+if (!cols('assignments').includes('tests_rev')) db.exec('ALTER TABLE assignments ADD COLUMN tests_rev INTEGER NOT NULL DEFAULT 0');
+if (!cols('attempts').includes('tests_rev')) db.exec('ALTER TABLE attempts ADD COLUMN tests_rev INTEGER NOT NULL DEFAULT 0');
+
 // submissions holds the student's editable draft. Every turn-in is copied to versions and never changes afterwards
 // (only the teacher's review of that copy is added).
 if (!cols('submissions').includes('tests_xml_hash')) db.exec('ALTER TABLE submissions ADD COLUMN tests_xml_hash TEXT'); // code the score belongs to
