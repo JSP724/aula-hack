@@ -3,10 +3,10 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { createInterface } = require('node:readline');
 const test = require('node:test');
 
@@ -44,9 +44,15 @@ test('classroom permissions isolate work, review and diagnosis', { timeout: 3000
   model.listen(0, '127.0.0.1');
   await once(model, 'listening');
 
-  app = spawn('bash', ['init.sh'], {
-    cwd: join(__dirname, '../..'),
+  // The server only checks that these files exist. Spawning it directly lets kill() stop it on Windows too.
+  for (const file of ['snap/src/gui.js', 'jslogo/logo.js']) {
+    mkdirSync(dirname(join(dataDir, file)), { recursive: true });
+    writeFileSync(join(dataDir, file), '');
+  }
+  app = spawn(process.execPath, ['server.js'], {
+    cwd: join(__dirname, '..'),
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, SNAPDOJO_HOST: '127.0.0.1',
+      SNAP_DIR: join(dataDir, 'snap'), JSLOGO_DIR: join(dataDir, 'jslogo'),
       OPENAI_API_KEY: 'simulated-model', OPENAI_BASE_URL: `http://127.0.0.1:${model.address().port}/v1` },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
