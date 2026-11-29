@@ -412,6 +412,10 @@ app.post('/api/classes/:id/assignments', wrap((req, res) => {
 
 app.put('/api/assignments/:aid', wrap((req, res) => {
   const { a } = assignmentFor(req, req.params.aid, { teacherOnly: true });
+  const mode = modeOf(req.body.mode) || a.mode;
+  // a starter or student work is written for one editor and would not open in another
+  if (mode !== a.mode && (a.starter_xml || a.solution || a.bug_variants || db.prepare('SELECT 1 FROM submissions WHERE assignment_id = ?').get(a.id)))
+    fail(409, 'This project already has a starter or student work made for its current type, so the type cannot change. Create a new project instead.');
   const tests = req.body.tests === undefined ? a.tests : cleanTests(req.body.tests);
   // what a run is judged by: showing or hiding a case changes nothing about its result
   const cases = json => JSON.stringify(parseTests({ tests: json }).map(t => [t.input, t.expected]));
@@ -426,7 +430,7 @@ app.put('/api/assignments/:aid', wrap((req, res) => {
     req.body.starter_xml === undefined ? a.starter_xml : (req.body.starter_xml || null),
     req.body.reward === undefined ? a.reward : Math.max(0, Math.min(10, parseInt(req.body.reward, 10) || 0)),
     req.body.due_date === undefined ? a.due_date : (str(req.body.due_date, 10) || null),
-    modeOf(req.body.mode) || a.mode,
+    mode,
     tests,
     hintLevel(req.body.hint_level, a.hint_level),
     a.id);
