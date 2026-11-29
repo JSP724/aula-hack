@@ -172,6 +172,17 @@ npm run agent:install   # adds "SnapDojo Teacher" to ~/.jetbrains/acp.json, crea
 The settings can also come from env vars (`SNAPDOJO_URL`, `SNAPDOJO_EMAIL`, `SNAPDOJO_PASSWORD`, `OPENAI_API_KEY`,
 `OPENAI_MODEL`, `OPENAI_BASE_URL`). The agent logs in with `POST /api/auth/login` and `wantToken: true`.
 
+With Snap! and jslogo available to the launcher, run this integration test from the repository root.
+
+```bash
+node --test snapdojo/acp/permission.test.js
+```
+
+The test starts Aula Hack with a temporary database, simulates the model and sends ACP messages over stdio.
+It checks that classroom data is read and that changing the level requires approval in a turn that is still active.
+For a check in JetBrains Air, select the registered agent, ask it to show the test classroom, then request a level
+change. Decline once and accept once. Compare the hint level in the web panel after each action.
+
 ## Run
 
 For this workspace, use [`../init.sh`](../init.sh) with the [Aula Hack setup guide](../README.md).

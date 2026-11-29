@@ -285,6 +285,10 @@ async function runTool(s, call) {
         toolCall: { toolCallId, title, kind: tool.kind, status: 'pending', rawInput: args },
         options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Don\'t change it', kind: 'reject_once' }] })).outcome;
     } catch (e) { outcome = { outcome: 'cancelled' }; }
+    if (s.cancelled) {
+      update(s.id, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed', content: [text('The turn was cancelled.')] });
+      return { cancelled: true };
+    }
     if (!outcome || outcome.outcome !== 'selected' || outcome.optionId !== 'allow') {
       update(s.id, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed', content: [text('The teacher declined this change.')] });
       return { declined: true, note: 'The teacher declined. Do not retry; ask what they prefer.' };
