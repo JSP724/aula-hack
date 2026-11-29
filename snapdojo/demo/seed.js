@@ -30,7 +30,11 @@ async function main() {
   const { students } = await post(`/api/classes/${classId}/students`, { names: ['Nora', 'Pol'] });
   const { id } = await post(`/api/classes/${classId}/assignments`, {
     title: 'The missing repetition',
-    description: 'A machine should print “step” once for each step requested. Before running it, predict what happens when the input is 1. Run the tests, inspect the repeat block and change the existing program. Run all tests again before turning it in.',
+    description: [
+      'A machine should print “step” once for each step requested.',
+      'Predict what it will print when the input is 1. Run the tests and compare your prediction with the output.',
+      'Inspect the repeat block and change the existing program. Run all tests again before turning it in.',
+    ].join('\n\n'),
     mode: 'terminal', starter_xml: starter, tests, hint_level: 2,
   });
 
