@@ -50,7 +50,7 @@ Para habilitar las pistas y el análisis de errores compartidos, inicia el servi
 
 ## Código y contribuciones
 
-Aula Hack parte de SnapDojo, la versión web aportada por Marc. Conserva Express, SQLite, el editor de bloques y las integraciones existentes. Consulta el [manual técnico](snapdojo/README.md) para los modos adicionales y el contrato de la API.
+Aula Hack parte de SnapDojo, la versión web aportada por Marc. Conserva Express, SQLite, el editor de bloques y las integraciones existentes. La [guía de arquitectura](docs/arquitectura.md) explica cómo funciona una actividad de principio a fin y dónde está cada parte del código. El [manual técnico](snapdojo/README.md) detalla los modos y la API.
 
 Para contribuir, crea un fork o una rama y abre una pull request contra `main`. Explica qué flujo cambia y cómo lo has probado. El repositorio guarda código y ejemplos ficticios. Mantén fuera de Git las claves, los datos de aula y los artefactos locales.
 
