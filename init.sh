@@ -6,6 +6,16 @@ fail() {
   exit 1
 }
 
+use_ngrok=false
+case "${1:-}" in
+  --ngrok) use_ngrok=true; shift ;;
+  --help|-h) printf 'Uso: %s [--ngrok]\n' "$0"; exit ;;
+esac
+[[ $# -eq 0 ]] || fail "Uso: $0 [--ngrok]"
+if $use_ngrok; then
+  command -v ngrok >/dev/null || fail 'Instala y autentica ngrok para usar --ngrok. Consulta docs/arranque.md.'
+fi
+
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 node -e 'require("node:sqlite")' >/dev/null 2>&1 || fail 'Aula Hack necesita Node.js con node:sqlite (22.13 o posterior en la rama 22).'
 
@@ -26,4 +36,7 @@ if [[ ! -f node_modules/express/package.json || ! -f node_modules/.package-lock.
   npm ci --prefer-offline --no-audit --no-fund || fail 'No se pudieron instalar las dependencias npm. Revisa el acceso al registro y repite. Consulta docs/arranque.md.'
 fi
 
+if $use_ngrok; then
+  exec node start-ngrok.js
+fi
 exec node server.js

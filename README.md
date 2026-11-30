@@ -21,6 +21,8 @@ git -C jslogo-main checkout --detach 26dfcac41daa4477182ce7c1a00acbd913ab5fd5
 
 También puedes indicar `SNAP_DIR` y `JSLOGO_DIR`. En el espacio de trabajo original, el lanzador encuentra las dos dependencias en `../web/`.
 
+Para compartir un entorno de prueba mediante HTTPS, ejecuta `./init.sh --ngrok`. Consulta el [arranque con ngrok](docs/arranque.md#acceso-desde-otro-equipo-con-ngrok).
+
 ## Demostración
 
 Con el servidor en marcha, prepara una clase de prueba con cuentas ficticias. Usa el mismo `PORT` si lo has cambiado.

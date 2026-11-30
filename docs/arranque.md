@@ -21,6 +21,18 @@ PORT=3186 DATA_DIR="$(mktemp -d)" ./init.sh
 
 En otra terminal, ejecuta `PORT=3186 npm --prefix snapdojo run demo`. La web queda en [el puerto 3186](http://127.0.0.1:3186). Para recuperar el mismo estado tras un reinicio, vuelve a usar la misma ruta absoluta en `DATA_DIR`. El valor por defecto es `snapdojo/data/` dentro del clon.
 
+## Acceso desde otro equipo con ngrok
+
+Con [ngrok configurado con el token de tu cuenta](https://ngrok.com/docs/gateway/endpoints/agent-cli-quickstart), arranca desde la raíz del clon:
+
+```bash
+./init.sh --ngrok
+```
+
+Comparte la URL `https://…` que ngrok muestra en la terminal, el usuario `aula` y la contraseña temporal impresa al arrancar. Después de ese acceso, cada persona inicia sesión en Aula Hack con su propia cuenta o código de alumno. `Ctrl+C` cierra el túnel y el servidor. [Autenticación de túneles en ngrok](https://ngrok.com/docs/gateway/traffic-policy/actions/basic-auth)
+
+El servidor escucha en `127.0.0.1` y activa el modo piloto. La cookie de sesión viaja por HTTPS, Bug Hunt se desactiva y el alta docente exige `TEACHER_SIGNUP_CODE`. Para preparar una clase ficticia, usa el [procedimiento del piloto](piloto.md#crear-las-cuentas-docentes). Los enlaces del comando de demo llevan a localhost. Usa la URL de ngrok con el mismo fragmento de ruta para entrar desde fuera.
+
 ## Diagnosticar el arranque
 
 - **Snap! o jslogo incompletos.** Completa la instalación en las carpetas indicadas o especifica `SNAP_DIR` y `JSLOGO_DIR`. Las rutas relativas se interpretan desde la raíz del clon.
